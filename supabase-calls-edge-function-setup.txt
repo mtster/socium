@@ -150,7 +150,7 @@ async function runRingLoop(params: {
     }
   }
 
-  const maxRings = 7; // ~30 seconds span at 5s interval
+  const maxRings = 10; // Covers full 50s call wait window (rings every 5s: 0s..45s)
   const intervalMs = 5000;
   const callTag = `call_${callId}`;
   const bodyLabel = callType === 'video' ? '🎥🎥🎥 Video Call 🎥🎥🎥' : '📞📞📞 Audio Call 📞📞📞';

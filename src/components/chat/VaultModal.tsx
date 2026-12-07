@@ -42,8 +42,11 @@ export function VaultModal({ isOpen, onClose, activeChat, currentUserId }: Vault
   // Zoomable full screen view for tapped image insidequote modal
   const [viewingFullscreenImage, setViewingFullscreenImage] = useState<string | null>(null);
 
-  // Video playing state inside Quote view
+  // Video playing state inside Quote view (defer video network fetch until user taps Play)
+  const [hasStartedVideo, setHasStartedVideo] = useState(false);
   const [isVideoPlaying, setIsVideoPlaying] = useState(false);
+  const [isVideoBuffering, setIsVideoBuffering] = useState(false);
+  const [thumbFailed, setThumbFailed] = useState(false);
   const vaultVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const stopVideo = () => {
@@ -54,22 +57,37 @@ export function VaultModal({ isOpen, onClose, activeChat, currentUserId }: Vault
       } catch (e) {}
     }
     setIsVideoPlaying(false);
+    setIsVideoBuffering(false);
+    setHasStartedVideo(false);
   };
 
   const togglePlayVideo = (e?: React.MouseEvent) => {
     e?.stopPropagation();
+
+    if (!hasStartedVideo) {
+      setHasStartedVideo(true);
+      setIsVideoBuffering(true);
+      return;
+    }
+
     const v = vaultVideoRef.current;
     if (!v) return;
 
     if (isVideoPlaying) {
       v.pause();
       setIsVideoPlaying(false);
+      setIsVideoBuffering(false);
     } else {
+      setIsVideoBuffering(v.readyState < 3);
       v.play()
-        .then(() => setIsVideoPlaying(true))
+        .then(() => {
+          setIsVideoPlaying(true);
+          setIsVideoBuffering(false);
+        })
         .catch((err) => {
           console.error("Video play error in vault:", err);
           setIsVideoPlaying(false);
+          setIsVideoBuffering(false);
         });
     }
   };
@@ -90,7 +108,7 @@ export function VaultModal({ isOpen, onClose, activeChat, currentUserId }: Vault
       } catch (e) {}
     }
     if (msg.media_url && typeof msg.media_url === 'string' && msg.media_url.includes('res.cloudinary.com')) {
-      return msg.media_url.replace(/\.[^/.]+$/, ".jpg");
+      return msg.media_url.split('?')[0].replace(/\.[^/.]+$/, ".jpg");
     }
     return undefined;
   };
@@ -488,6 +506,9 @@ export function VaultModal({ isOpen, onClose, activeChat, currentUserId }: Vault
 
   useEffect(() => {
     setIsVideoPlaying(false);
+    setHasStartedVideo(false);
+    setIsVideoBuffering(false);
+    setThumbFailed(false);
   }, [selectedQuote]);
 
   return (
@@ -730,43 +751,81 @@ export function VaultModal({ isOpen, onClose, activeChat, currentUserId }: Vault
                         alt="Vault visual item"
                       />
                     </div>
-                  ) : selectedQuote.item.messages.media_type === 'video' ? (
-                    <div 
-                      onClick={togglePlayVideo}
-                      className="rounded-3xl overflow-hidden border border-white/5 max-h-[40vh] w-auto h-auto shadow-2xl relative flex items-center justify-center cursor-pointer select-none bg-black/40 hover:scale-[1.01] active:scale-98 transition-transform"
-                    >
-                      <video 
-                        ref={vaultVideoRef}
-                        src={selectedQuote.item.messages.media_url} 
-                        poster={getVideoPoster(selectedQuote.item.messages)}
-                        playsInline
-                        preload="metadata"
-                        className="max-h-[40vh] w-auto h-auto object-contain rounded-3xl block pointer-events-none" 
-                        onEnded={() => {
-                          setIsVideoPlaying(false);
-                          if (vaultVideoRef.current) {
-                            vaultVideoRef.current.currentTime = 0;
-                          }
-                        }}
-                      />
-
-                      {/* Center Play Button Overlay when paused */}
-                      <AnimatePresence>
-                        {!isVideoPlaying && (
-                          <motion.button
-                            initial={{ scale: 0.8, opacity: 0 }}
-                            animate={{ scale: 1, opacity: 1 }}
-                            exit={{ scale: 0.8, opacity: 0 }}
-                            transition={{ duration: 0.15 }}
-                            onClick={togglePlayVideo}
-                            className="absolute z-10 w-16 h-16 sm:w-18 sm:h-18 rounded-full bg-black/60 backdrop-blur-md border border-white/20 text-white flex items-center justify-center shadow-2xl active:scale-90 hover:scale-105 transition-transform"
-                          >
-                            <Play size={28} className="fill-white ml-0.5" />
-                          </motion.button>
+                  ) : selectedQuote.item.messages.media_type === 'video' ? (() => {
+                    const posterUrl = getVideoPoster(selectedQuote.item.messages);
+                    return (
+                      <div 
+                        onClick={togglePlayVideo}
+                        className="rounded-3xl overflow-hidden border border-white/10 max-h-[40vh] w-auto h-auto shadow-2xl relative flex items-center justify-center cursor-pointer select-none bg-zinc-900/80 hover:scale-[1.01] active:scale-[0.98] transition-transform"
+                      >
+                        {posterUrl && !thumbFailed && (!hasStartedVideo || isVideoBuffering) && (
+                          <img
+                            src={posterUrl}
+                            alt="Video thumbnail"
+                            onError={() => setThumbFailed(true)}
+                            className="max-h-[40vh] w-auto h-auto object-contain rounded-3xl block pointer-events-none"
+                          />
                         )}
-                      </AnimatePresence>
-                    </div>
-                  ) : selectedQuote.item.messages.media_type === 'audio' ? (
+
+                        {(!posterUrl || thumbFailed) && !hasStartedVideo && (
+                          <div className="w-[240px] h-[180px] flex flex-col items-center justify-center gap-2 bg-zinc-900/90 text-white/30">
+                            <Video size={28} />
+                          </div>
+                        )}
+
+                        {hasStartedVideo && (
+                          <video 
+                            ref={vaultVideoRef}
+                            src={selectedQuote.item.messages.media_url} 
+                            poster={!thumbFailed ? posterUrl : undefined}
+                            autoPlay
+                            playsInline
+                            preload="auto"
+                            onPlaying={() => {
+                              setIsVideoPlaying(true);
+                              setIsVideoBuffering(false);
+                            }}
+                            onPause={() => {
+                              setIsVideoPlaying(false);
+                              setIsVideoBuffering(false);
+                            }}
+                            onWaiting={() => setIsVideoBuffering(true)}
+                            onEnded={() => {
+                              setIsVideoPlaying(false);
+                              setIsVideoBuffering(false);
+                              if (vaultVideoRef.current) {
+                                vaultVideoRef.current.currentTime = 0;
+                              }
+                            }}
+                            className={cn(
+                              "max-h-[40vh] w-auto h-auto object-contain rounded-3xl block pointer-events-none",
+                              isVideoBuffering && posterUrl && !thumbFailed ? "hidden" : ""
+                            )}
+                          />
+                        )}
+
+                        {/* Center Play / Loading Button Overlay */}
+                        <AnimatePresence>
+                          {(!isVideoPlaying || isVideoBuffering) && (
+                            <motion.button
+                              initial={{ scale: 0.8, opacity: 0 }}
+                              animate={{ scale: 1, opacity: 1 }}
+                              exit={{ scale: 0.8, opacity: 0 }}
+                              transition={{ duration: 0.15 }}
+                              onClick={togglePlayVideo}
+                              className="absolute z-10 w-16 h-16 sm:w-18 sm:h-18 rounded-full bg-black/60 backdrop-blur-md border border-white/20 text-white flex items-center justify-center shadow-2xl active:scale-90 hover:scale-105 transition-transform"
+                            >
+                              {isVideoBuffering ? (
+                                <div className="w-6 h-6 border-2 border-white/25 border-t-white rounded-full animate-spin" />
+                              ) : (
+                                <Play size={28} className="fill-white ml-0.5" />
+                              )}
+                            </motion.button>
+                          )}
+                        </AnimatePresence>
+                      </div>
+                    );
+                  })() : selectedQuote.item.messages.media_type === 'audio' ? (
                     /* Audio player sitting directly on page background per request */
                     <div 
                       className="flex items-center gap-6 py-3 w-[280px] justify-center" 

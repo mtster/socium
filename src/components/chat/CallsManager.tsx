@@ -147,30 +147,28 @@ export function CallsManager() {
     setIsSpeakerOn(speakerEnabled);
     const targetRoom = roomInstance || roomRef.current;
 
-    // Hint iOS Safari WebKit AudioSession:
-    // - 'auto' lets WebRTC getUserMedia stay in natural voice handset/earpiece mode (respecting ear proximity)
-    // - 'play-and-record' biases iOS AVAudioSession toward speaker/communication output
+    // Hint iOS Safari WebKit AudioSession to stay in full-duplex VoIP mode
     try {
       const navAny = navigator as any;
       if (navAny?.audioSession) {
-        const nextType = speakerEnabled ? 'play-and-record' : 'auto';
-        if (navAny.audioSession.type !== nextType) {
-          navAny.audioSession.type = nextType;
+        if (navAny.audioSession.type !== 'play-and-record') {
+          navAny.audioSession.type = 'play-and-record';
         }
       }
     } catch (_) {}
 
-    // Select hardware audio output device using LiveKit standard device API where setSinkId is supported
+    // Select hardware audio output device using LiveKit standard device API where setSinkId is supported (Android/Desktop)
     if (supportsAudioOutputSelection()) {
       try {
-        const outputs = await Room.getLocalDevices('audiooutput');
+        const outputs = await Room.getLocalDevices('audiooutput', false);
         if (outputs.length > 0) {
           let chosen: MediaDeviceInfo | undefined;
           if (speakerEnabled) {
             chosen = outputs.find(d => /speaker|loud|built-in/i.test(d.label))
               || outputs.find(d => d.deviceId !== 'default' && d.deviceId !== 'communications');
           } else {
-            chosen = outputs.find(d => /earpiece|receiver|handset|communications/i.test(d.label))
+            chosen = outputs.find(d => /earpiece|receiver|handset/i.test(d.label))
+              || outputs.find(d => d.deviceId === 'communications')
               || outputs.find(d => d.deviceId === 'default');
           }
           const nextSinkId = chosen?.deviceId || '';
@@ -225,11 +223,8 @@ export function CallsManager() {
       } else {
         try {
           const navAny = navigator as any;
-          if (navAny?.audioSession) {
-            const nextType = initialMode === 'video' ? 'play-and-record' : 'auto';
-            if (navAny.audioSession.type !== nextType) {
-              navAny.audioSession.type = nextType;
-            }
+          if (navAny?.audioSession && navAny.audioSession.type !== 'play-and-record') {
+            navAny.audioSession.type = 'play-and-record';
           }
         } catch (_) {}
       }
@@ -572,10 +567,25 @@ export function CallsManager() {
   }, [createConfiguredRoom, currentProfile]);
 
   const acquireLocalCallTracks = useCallback(async (room: Room, callType: 'audio' | 'video', guardCallId: string) => {
+    // Reset iOS AudioSession cleanly right before getUserMedia, then switch to 'play-and-record' once granted
+    try {
+      const navAny = navigator as any;
+      if (navAny?.audioSession) {
+        navAny.audioSession.type = 'auto';
+      }
+    } catch (_) {}
+
     const tracks = await room.localParticipant.createTracks({
       audio: AUDIO_CAPTURE_OPTIONS,
       video: callType === 'video' ? VIDEO_CAPTURE_OPTIONS : false,
     });
+
+    try {
+      const navAny = navigator as any;
+      if (navAny?.audioSession) {
+        navAny.audioSession.type = 'play-and-record';
+      }
+    } catch (_) {}
 
     // If user hung up or call ended while permission sheet was open, release hardware immediately
     if (callIdRef.current !== guardCallId || isCleaningUpRef.current || callStatusRef.current === 'idle') {
@@ -604,13 +614,6 @@ export function CallsManager() {
     guardCallId: string;
   }) => {
     const { room, tokenPromise, tracksPromise, callType, guardCallId } = params;
-
-    try {
-      const navAny = navigator as any;
-      if (navAny?.audioSession) {
-        navAny.audioSession.type = callType === 'video' ? 'play-and-record' : 'auto';
-      }
-    } catch (_) {}
 
     const [{ token, wsUrl }, tracks] = await Promise.all([
       tokenPromise,
@@ -1048,7 +1051,7 @@ export function CallsManager() {
           });
         })();
 
-        // Auto-end unanswered outgoing calls after 38 seconds
+        // Auto-end unanswered outgoing calls after 50 seconds
         ringTimeoutRef.current = setTimeout(async () => {
           if (callIdRef.current === newCallId && callStatusRef.current === 'ringing_outgoing') {
             try {
@@ -1061,7 +1064,7 @@ export function CallsManager() {
             } catch (_) {}
             handleLocalHangup();
           }
-        }, 38000);
+        }, 50000);
 
         isJoiningRoomRef.current = true;
         try {
