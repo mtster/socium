@@ -19,6 +19,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
   }
   
   const setActiveTab = (tab: string) => {
+    if (tab === activeTabRef.current) return;
     (window as any).currentActiveTab = tab;
     previousTabRef.current = activeTabRef.current;
     activeTabRef.current = tab;

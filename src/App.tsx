@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { supabase } from './lib/supabase';
 import BottomNav from './components/BottomNav';
@@ -9,7 +9,7 @@ import FeedInbox from './components/feed/FeedInbox';
 import ProfileView from './components/Profile';
 import Chat from './components/Chat';
 import { Profile, Post } from './types';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useMotionValue, animate } from 'motion/react';
 import AddToHomeScreenModal from './components/AddToHomeScreenModal';
 import CompleteProfileModal from './components/CompleteProfileModal';
 import SharePostModal from './components/SharePostModal';
@@ -137,6 +137,31 @@ export default function App() {
   const prevWeight = tabWeights[previousTabRef.current] ?? 0;
   const currentWeight = tabWeights[activeTab] ?? 0;
   const isMovingRight = currentWeight > prevWeight;
+  const isFromCreate = previousTabRef.current === 'create';
+
+  const feedX = useMotionValue('0%');
+  const feedAnimControlsRef = useRef<ReturnType<typeof animate> | null>(null);
+
+  useLayoutEffect(() => {
+    if (activeTab === 'feed') {
+      const prev = previousTabRef.current;
+      if (prev === 'chat' || prev === 'profile') {
+        feedAnimControlsRef.current?.stop();
+        feedX.set('-100%');
+        feedAnimControlsRef.current = animate(feedX, '0%', {
+          type: 'tween',
+          duration: 0.28,
+          ease: [0.22, 1, 0.36, 1],
+        });
+      } else {
+        feedAnimControlsRef.current?.stop();
+        feedX.set('0%');
+      }
+    } else {
+      feedAnimControlsRef.current?.stop();
+      feedX.set('0%');
+    }
+  }, [activeTab]);
 
   // 4. Initial session bootstrap
   useEffect(() => {
@@ -381,9 +406,7 @@ export default function App() {
         <motion.div
           ref={feedScrollRef}
           data-tab="feed"
-          initial={false}
-          animate={{ x: activeTab === 'feed' ? '0%' : '-100%' }}
-          transition={{ type: 'spring', damping: 26, stiffness: 220 }}
+          style={{ x: feedX }}
           onScroll={(e) => {
             if (activeTab === 'feed') {
               useStore.getState().setFeedScrollPos(e.currentTarget.scrollTop);
@@ -391,22 +414,24 @@ export default function App() {
           }}
           aria-hidden={activeTab !== 'feed'}
           className={`absolute inset-0 overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-black ${
-            activeTab === 'feed' ? 'pointer-events-auto z-10' : 'pointer-events-none z-0'
+            activeTab === 'feed' ? 'pointer-events-auto z-30' : 'pointer-events-none z-10'
           }`}
         >
           <Feed currentUserId={session.user.id} onUserClick={handleUserClick} activeTab={activeTab} />
         </motion.div>
 
-        <AnimatePresence mode="popLayout">
+        <AnimatePresence mode="sync">
            {activeTab === 'profile' && (
              <motion.div 
                key="profile"
                data-tab="profile"
-               initial={{ x: isMovingRight ? '100%' : '-100%' }} 
-               animate={{ x: 0 }} 
-               exit={{ x: isMovingRight ? '-100%' : '100%' }} 
-               transition={{ type: 'spring', damping: 26, stiffness: 220 }} 
-               className="absolute inset-0 z-20 overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-black"
+               initial={isFromCreate ? false : { x: isMovingRight ? '100%' : '-100%', opacity: 1 }} 
+               animate={{ x: 0, opacity: 1 }} 
+               exit={{ opacity: 0.999, transition: { duration: 0.3, ease: 'linear' } }} 
+               transition={{ type: 'tween', duration: 0.28, ease: [0.22, 1, 0.36, 1] }} 
+               className={`absolute inset-0 overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-black ${
+                 activeTab === 'profile' ? 'pointer-events-auto z-30' : 'pointer-events-none z-20'
+               }`}
              >
                {profile ? (
                  <ProfileView 
@@ -449,11 +474,13 @@ export default function App() {
            {activeTab === 'chat' && (
              <motion.div 
                key="chat" 
-               initial={{ x: isMovingRight ? '100%' : '-100%' }} 
-               animate={{ x: 0 }} 
-               exit={{ x: isMovingRight ? '-100%' : '100%' }} 
-               transition={{ type: 'spring', damping: 26, stiffness: 220 }} 
-               className="absolute inset-0 z-40 flex flex-col bg-black"
+               initial={isFromCreate ? false : { x: isMovingRight ? '100%' : '-100%', opacity: 1 }} 
+               animate={{ x: 0, opacity: 1 }} 
+               exit={{ opacity: 0.999, transition: { duration: 0.3, ease: 'linear' } }} 
+               transition={{ type: 'tween', duration: 0.28, ease: [0.22, 1, 0.36, 1] }} 
+               className={`absolute inset-0 flex flex-col bg-black ${
+                 activeTab === 'chat' ? 'pointer-events-auto z-30' : 'pointer-events-none z-20'
+               }`}
              >
                <Chat 
                  currentUserId={session.user.id} 

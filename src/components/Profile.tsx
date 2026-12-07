@@ -758,7 +758,7 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
 
       </div>
 
-      <div className="h-px w-full bg-white/[0.08] mt-4 mb-4" />
+      <div className="h-px w-full bg-white/[0.08] mt-8 mb-0" />
 
       {/* Posts */}
       <div className="w-full space-y-0 pt-0">

@@ -165,7 +165,7 @@ export default function PostCard({ post, currentUserId, onLike, onDelete, onUser
         id={`post-card-${post.id}`}
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
-        className="bg-black relative py-5"
+        className="bg-black relative py-6"
       >
         {/* Header */}
         <div className="flex items-center justify-between px-4 pt-0 pb-3">
@@ -360,7 +360,7 @@ export default function PostCard({ post, currentUserId, onLike, onDelete, onUser
       </div>
       </motion.div>
 
-      <div className="w-full h-px bg-white/[0.08] my-2" />
+      <div className="w-full h-px bg-white/[0.08]" />
 
       <AnimatePresence>
         {showComments && (
