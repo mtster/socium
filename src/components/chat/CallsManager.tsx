@@ -6,12 +6,13 @@ import {
   Room,
   RoomEvent,
   Track,
+  LocalTrack,
   AudioPresets,
   VideoPresets,
   RemoteAudioTrack,
-  RemoteTrack,
   supportsAudioOutputSelection,
 } from 'livekit-client';
+import { toast } from 'react-hot-toast';
 import { supabase } from '@/src/lib/supabase';
 import { rtdb } from '@/src/lib/firebase';
 import { ref, onValue, set, get, remove, onDisconnect } from 'firebase/database';
@@ -22,6 +23,18 @@ import { VideoPlayer } from './VideoPlayer';
 import { GroupVideoGrid } from './GroupVideoGrid';
 import { MinimizedVideoPip } from './MinimizedVideoPip';
 import { getLiveKitCallToken, startCallRinger } from './CallsApi';
+
+const AUDIO_CAPTURE_OPTIONS = {
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+  voiceIsolation: true,
+};
+
+const VIDEO_CAPTURE_OPTIONS = {
+  resolution: VideoPresets.h540.resolution,
+  facingMode: 'user' as const,
+};
 
 interface AttachedAudioProps {
   track: RemoteAudioTrack;
@@ -37,7 +50,9 @@ const RemoteAudioElement: React.FC<AttachedAudioProps> = ({ track, sinkId, volum
     if (!el || !track) return;
     track.attach(el);
     el.volume = volume;
-    el.play().catch(() => {});
+    if (el.paused) {
+      el.play().catch(() => {});
+    }
     return () => {
       try {
         track.detach(el);
@@ -49,7 +64,12 @@ const RemoteAudioElement: React.FC<AttachedAudioProps> = ({ track, sinkId, volum
     const el = audioRef.current as any;
     if (!el) return;
     el.volume = volume;
-    if (sinkId && supportsAudioOutputSelection() && typeof el.setSinkId === 'function') {
+    if (
+      sinkId &&
+      supportsAudioOutputSelection() &&
+      typeof el.setSinkId === 'function' &&
+      el.sinkId !== sinkId
+    ) {
       el.setSinkId(sinkId).catch(() => {});
     }
   }, [sinkId, volume]);
@@ -77,6 +97,7 @@ export function CallsManager() {
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoDisabled, setIsVideoDisabled] = useState(false);
   const [isSpeakerOn, setIsSpeakerOn] = useState(false);
+  const [isAccepting, setIsAccepting] = useState(false);
   const [audioSinkId, setAudioSinkId] = useState('');
   const [callDuration, setCallDuration] = useState(0);
 
@@ -88,9 +109,18 @@ export function CallsManager() {
   const initiatedAtRef = useRef<string | null>(null);
   const isCleaningUpRef = useRef(false);
   const isJoiningRoomRef = useRef(false);
+  const isAcceptingRef = useRef(false);
   const autoAnswerCallIdRef = useRef<string | null>(null);
   const pendingIntentRef = useRef<{ type: 'open' | 'decline'; callId: string; autoAnswer?: boolean } | null>(null);
   const lastAppliedModeRef = useRef<'audio' | 'video' | null>(null);
+  const trackStreamCacheRef = useRef<WeakMap<MediaStreamTrack, MediaStream>>(new WeakMap());
+  const appliedAudioRouteRef = useRef<{ room: Room | null; speaker: boolean; sinkId: string } | null>(null);
+  const prefetchedSessionRef = useRef<{
+    roomName: string;
+    isGroup: boolean;
+    room: Room;
+    tokenPromise: Promise<{ token: string; wsUrl: string }>;
+  } | null>(null);
 
   const activeCallRef = useRef<CallNode | null>(null);
   useEffect(() => {
@@ -115,6 +145,7 @@ export function CallsManager() {
   // Configure hardware/browser audio routing (phone-to-ear default for audio calls, speaker for video calls)
   const applyAudioOutputRoute = useCallback(async (speakerEnabled: boolean, roomInstance?: Room | null) => {
     setIsSpeakerOn(speakerEnabled);
+    const targetRoom = roomInstance || roomRef.current;
 
     // Hint iOS Safari WebKit AudioSession:
     // - 'auto' lets WebRTC getUserMedia stay in natural voice handset/earpiece mode (respecting ear proximity)
@@ -122,7 +153,10 @@ export function CallsManager() {
     try {
       const navAny = navigator as any;
       if (navAny?.audioSession) {
-        navAny.audioSession.type = speakerEnabled ? 'play-and-record' : 'auto';
+        const nextType = speakerEnabled ? 'play-and-record' : 'auto';
+        if (navAny.audioSession.type !== nextType) {
+          navAny.audioSession.type = nextType;
+        }
       }
     } catch (_) {}
 
@@ -140,15 +174,24 @@ export function CallsManager() {
               || outputs.find(d => d.deviceId === 'default');
           }
           const nextSinkId = chosen?.deviceId || '';
-          setAudioSinkId(nextSinkId);
+          const alreadyApplied =
+            appliedAudioRouteRef.current?.room === targetRoom &&
+            appliedAudioRouteRef.current?.speaker === speakerEnabled &&
+            appliedAudioRouteRef.current?.sinkId === nextSinkId;
 
-          const targetRoom = roomInstance || roomRef.current;
-          if (targetRoom && nextSinkId) {
-            await targetRoom.switchActiveDevice('audiooutput', nextSinkId).catch(() => {});
+          if (!alreadyApplied) {
+            setAudioSinkId(nextSinkId);
+            if (targetRoom && nextSinkId) {
+              await targetRoom.switchActiveDevice('audiooutput', nextSinkId).catch(() => {});
+            }
+            appliedAudioRouteRef.current = { room: targetRoom, speaker: speakerEnabled, sinkId: nextSinkId };
           }
+          return;
         }
       } catch (_) {}
     }
+
+    appliedAudioRouteRef.current = { room: targetRoom, speaker: speakerEnabled, sinkId: '' };
   }, []);
 
   // Call duration timer
@@ -172,15 +215,24 @@ export function CallsManager() {
     };
   }, [callStatus]);
 
-  // Release ringing AudioContext immediately on connect so iOS WebRTC uses earpiece cleanly by default
+  // Release ringing AudioContext on connect so iOS WebRTC yields audio routing cleanly
   useEffect(() => {
     if (callStatus === 'connected' && activeCall) {
       const initialMode = activeCall.mode || activeCall.meta.type;
       synth.releaseAudioContext();
-      const t = setTimeout(() => {
+      if (appliedAudioRouteRef.current?.room !== roomRef.current) {
         applyAudioOutputRoute(initialMode === 'video');
-      }, 150);
-      return () => clearTimeout(t);
+      } else {
+        try {
+          const navAny = navigator as any;
+          if (navAny?.audioSession) {
+            const nextType = initialMode === 'video' ? 'play-and-record' : 'auto';
+            if (navAny.audioSession.type !== nextType) {
+              navAny.audioSession.type = nextType;
+            }
+          }
+        } catch (_) {}
+      }
     }
   }, [callStatus, activeCall, applyAudioOutputRoute]);
 
@@ -250,6 +302,14 @@ export function CallsManager() {
     }
   };
 
+  const getCachedStreamForTrack = useCallback((mediaTrack: MediaStreamTrack): MediaStream => {
+    const existing = trackStreamCacheRef.current.get(mediaTrack);
+    if (existing) return existing;
+    const created = new MediaStream([mediaTrack]);
+    trackStreamCacheRef.current.set(mediaTrack, created);
+    return created;
+  }, []);
+
   const syncMediaFromRoom = useCallback((room: Room | null) => {
     if (!room) {
       setLocalVideoStream(null);
@@ -258,14 +318,20 @@ export function CallsManager() {
       return;
     }
 
-    // 1. Local video stream (camera only — never play local mic audio back)
+    // 1. Local video stream (camera only — reuse MediaStream per track so VideoPlayer never drops frames)
     let nextLocalVideo: MediaStream | null = null;
     room.localParticipant.videoTrackPublications.forEach((pub) => {
       if (pub.track?.mediaStreamTrack && !pub.isMuted) {
-        nextLocalVideo = new MediaStream([pub.track.mediaStreamTrack]);
+        nextLocalVideo = getCachedStreamForTrack(pub.track.mediaStreamTrack);
       }
     });
-    setLocalVideoStream(nextLocalVideo);
+    setLocalVideoStream(prev => {
+      if (prev === nextLocalVideo) return prev;
+      if (prev && nextLocalVideo && prev.getVideoTracks()[0] === nextLocalVideo.getVideoTracks()[0]) {
+        return prev;
+      }
+      return nextLocalVideo;
+    });
 
     // 2. Remote video & audio tracks keyed cleanly by remoteParticipant.identity (which is userId)
     const nextRemoteVideos: Record<string, MediaStream> = {};
@@ -276,7 +342,7 @@ export function CallsManager() {
 
       participant.videoTrackPublications.forEach((pub) => {
         if (pub.isSubscribed && pub.track?.mediaStreamTrack && !pub.isMuted) {
-          nextRemoteVideos[uid] = new MediaStream([pub.track.mediaStreamTrack]);
+          nextRemoteVideos[uid] = getCachedStreamForTrack(pub.track.mediaStreamTrack);
         }
       });
 
@@ -290,10 +356,20 @@ export function CallsManager() {
       });
     });
 
-    setRemoteVideoStreams(nextRemoteVideos);
+    setRemoteVideoStreams(prev => {
+      const prevKeys = Object.keys(prev);
+      const nextKeys = Object.keys(nextRemoteVideos);
+      if (
+        prevKeys.length === nextKeys.length &&
+        nextKeys.every(k => prev[k] === nextRemoteVideos[k])
+      ) {
+        return prev;
+      }
+      return nextRemoteVideos;
+    });
     setRemoteAudioTracks(nextRemoteAudios);
     setCanPlaybackAudio(room.canPlaybackAudio);
-  }, []);
+  }, [getCachedStreamForTrack]);
 
   const cleanMediaAndRTC = useCallback(() => {
     if (ringTimeoutRef.current) {
@@ -307,6 +383,17 @@ export function CallsManager() {
         roomRef.current.disconnect(true);
       } catch (_) {}
       roomRef.current = null;
+    }
+
+    if (prefetchedSessionRef.current) {
+      const prefetchedRoom = prefetchedSessionRef.current.room;
+      prefetchedSessionRef.current = null;
+      if (prefetchedRoom && prefetchedRoom !== roomRef.current) {
+        try {
+          prefetchedRoom.removeAllListeners();
+          prefetchedRoom.disconnect(true);
+        } catch (_) {}
+      }
     }
 
     // Reset Safari iOS audio session cleanly when leaving call
@@ -329,11 +416,14 @@ export function CallsManager() {
     setIsMuted(false);
     setIsVideoDisabled(false);
     setIsSpeakerOn(false);
+    setIsAccepting(false);
     setAudioSinkId('');
     setIsMinimized(false);
     setMinimizedAudioCall(null);
     lastAppliedModeRef.current = null;
+    appliedAudioRouteRef.current = null;
     isJoiningRoomRef.current = false;
+    isAcceptingRef.current = false;
     synth.stopRinging();
   }, [setMinimizedAudioCall]);
 
@@ -414,6 +504,143 @@ export function CallsManager() {
     await applyLocalMediaForMode(targetMode);
   };
 
+  const createConfiguredRoom = useCallback((isGroup = false) => {
+    return new Room({
+      adaptiveStream: false,
+      dynacast: isGroup,
+      singlePeerConnection: true,
+      audioCaptureDefaults: AUDIO_CAPTURE_OPTIONS,
+      videoCaptureDefaults: VIDEO_CAPTURE_OPTIONS,
+      publishDefaults: {
+        audioPreset: AudioPresets.speech,
+        dtx: false,
+        red: true,
+        simulcast: isGroup,
+        videoEncoding: VideoPresets.h540.encoding,
+        degradationPreference: 'maintain-framerate',
+      },
+    });
+  }, []);
+
+  const attachRoomListeners = useCallback((room: Room) => {
+    const handleUpdate = () => syncMediaFromRoom(room);
+    room
+      .on(RoomEvent.TrackSubscribed, handleUpdate)
+      .on(RoomEvent.TrackUnsubscribed, handleUpdate)
+      .on(RoomEvent.TrackMuted, handleUpdate)
+      .on(RoomEvent.TrackUnmuted, handleUpdate)
+      .on(RoomEvent.LocalTrackPublished, handleUpdate)
+      .on(RoomEvent.LocalTrackUnpublished, handleUpdate)
+      .on(RoomEvent.ParticipantConnected, handleUpdate)
+      .on(RoomEvent.ParticipantDisconnected, handleUpdate)
+      .on(RoomEvent.AudioPlaybackStatusChanged, () => {
+        setCanPlaybackAudio(room.canPlaybackAudio);
+      })
+      .on(RoomEvent.Disconnected, () => {
+        if (callStatusRef.current === 'connected') {
+          handleLocalHangup(true);
+        }
+      });
+  }, [handleLocalHangup, syncMediaFromRoom]);
+
+  const prefetchCallSession = useCallback((roomName: string, isGroup = false) => {
+    if (!roomName) return null;
+    const existing = prefetchedSessionRef.current;
+    if (existing && existing.roomName === roomName) {
+      return existing;
+    }
+
+    if (existing && existing.room !== roomRef.current) {
+      try {
+        existing.room.removeAllListeners();
+        existing.room.disconnect(true);
+      } catch (_) {}
+    }
+
+    const room = createConfiguredRoom(isGroup);
+    const myName = currentProfile?.full_name || currentProfile?.username || 'Socium User';
+    const tokenPromise = getLiveKitCallToken(roomName, myName).then((creds) => {
+      room.prepareConnection(creds.wsUrl, creds.token).catch(() => {});
+      return creds;
+    });
+    // Prevent unhandled rejection warning if user declines before accept
+    tokenPromise.catch(() => {});
+
+    const sessionEntry = { roomName, isGroup, room, tokenPromise };
+    prefetchedSessionRef.current = sessionEntry;
+    return sessionEntry;
+  }, [createConfiguredRoom, currentProfile]);
+
+  const acquireLocalCallTracks = useCallback(async (room: Room, callType: 'audio' | 'video', guardCallId: string) => {
+    const tracks = await room.localParticipant.createTracks({
+      audio: AUDIO_CAPTURE_OPTIONS,
+      video: callType === 'video' ? VIDEO_CAPTURE_OPTIONS : false,
+    });
+
+    // If user hung up or call ended while permission sheet was open, release hardware immediately
+    if (callIdRef.current !== guardCallId || isCleaningUpRef.current || callStatusRef.current === 'idle') {
+      tracks.forEach(t => {
+        try { t.stop(); } catch (_) {}
+      });
+      throw new Error('Call ended before media capture completed');
+    }
+
+    // Preview local camera immediately while network connect/handshake finishes
+    if (callType === 'video') {
+      const camTrack = tracks.find(t => t.kind === Track.Kind.Video);
+      if (camTrack?.mediaStreamTrack) {
+        setLocalVideoStream(getCachedStreamForTrack(camTrack.mediaStreamTrack));
+      }
+    }
+
+    return tracks;
+  }, [getCachedStreamForTrack]);
+
+  const connectAndPublishRoom = useCallback(async (params: {
+    room: Room;
+    tokenPromise: Promise<{ token: string; wsUrl: string }>;
+    tracksPromise: Promise<LocalTrack[]>;
+    callType: 'audio' | 'video';
+    guardCallId: string;
+  }) => {
+    const { room, tokenPromise, tracksPromise, callType, guardCallId } = params;
+
+    try {
+      const navAny = navigator as any;
+      if (navAny?.audioSession) {
+        navAny.audioSession.type = callType === 'video' ? 'play-and-record' : 'auto';
+      }
+    } catch (_) {}
+
+    const [{ token, wsUrl }, tracks] = await Promise.all([
+      tokenPromise,
+      tracksPromise,
+    ]);
+
+    await room.connect(wsUrl, token);
+
+    if (callIdRef.current !== guardCallId || isCleaningUpRef.current || callStatusRef.current === 'idle') {
+      tracks.forEach(t => {
+        try { t.stop(); } catch (_) {}
+      });
+      try { room.disconnect(true); } catch (_) {}
+      throw new Error('Call canceled during connect');
+    }
+
+    room.startAudio().catch(() => {
+      setCanPlaybackAudio(room.canPlaybackAudio);
+    });
+
+    await Promise.all(tracks.map(track => room.localParticipant.publishTrack(track)));
+
+    setIsVideoDisabled(callType !== 'video');
+    await applyAudioOutputRoute(callType === 'video', room);
+
+    lastAppliedModeRef.current = callType;
+    initiatedAtRef.current = new Date().toISOString();
+    syncMediaFromRoom(room);
+  }, [applyAudioOutputRoute, syncMediaFromRoom]);
+
   const joinLiveKitCall = useCallback(async (roomName: string, callType: 'audio' | 'video', isGroup = false) => {
     if (isJoiningRoomRef.current) return;
     if (roomRef.current && roomRef.current.name === roomName) return;
@@ -428,106 +655,40 @@ export function CallsManager() {
         roomRef.current = null;
       }
 
-      try {
-        const navAny = navigator as any;
-        if (navAny?.audioSession) {
-          navAny.audioSession.type = callType === 'video' ? 'play-and-record' : 'auto';
-        }
-      } catch (_) {}
+      const prefetched =
+        prefetchedSessionRef.current?.roomName === roomName
+          ? prefetchedSessionRef.current
+          : null;
+      prefetchedSessionRef.current = null;
+
+      const room = prefetched?.room || createConfiguredRoom(isGroup);
+      roomRef.current = room;
+      attachRoomListeners(room);
 
       const myName = currentProfile?.full_name || currentProfile?.username || 'Socium User';
-      const { token, wsUrl } = await getLiveKitCallToken(roomName, myName);
+      const tokenPromise = prefetched?.tokenPromise || getLiveKitCallToken(roomName, myName);
+      const tracksPromise = acquireLocalCallTracks(room, callType, roomName);
 
-      const room = new Room({
-        // Disable adaptiveStream on 1:1/small calls to prevent ResizeObserver downshift & keyframe warmup delays
-        adaptiveStream: false,
-        dynacast: true,
-        audioCaptureDefaults: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-          latency: 0.01,
-        },
-        videoCaptureDefaults: {
-          resolution: VideoPresets.h540.resolution,
-          facingMode: 'user',
-        },
-        publishDefaults: {
-          audioPreset: AudioPresets.speech,
-          dtx: false,
-          red: true,
-          simulcast: isGroup,
-          videoEncoding: {
-            maxBitrate: 900_000,
-            maxFramerate: 30,
-            priority: 'high',
-          },
-          degradationPreference: 'maintain-framerate',
-        },
+      await connectAndPublishRoom({
+        room,
+        tokenPromise,
+        tracksPromise,
+        callType,
+        guardCallId: roomName,
       });
-
-      roomRef.current = room;
-
-      const handleUpdate = () => syncMediaFromRoom(room);
-      const handleTrackSubscribed = (track: RemoteTrack) => {
-        // Minimize browser WebRTC NetEQ jitter-buffer delay (20ms audio, 30ms video)
-        try {
-          if (typeof track.setPlayoutDelay === 'function') {
-            track.setPlayoutDelay(track.kind === Track.Kind.Audio ? 0.02 : 0.03);
-          }
-        } catch (_) {}
-        syncMediaFromRoom(room);
-      };
-
-      room
-        .on(RoomEvent.TrackSubscribed, handleTrackSubscribed)
-        .on(RoomEvent.TrackUnsubscribed, handleUpdate)
-        .on(RoomEvent.TrackMuted, handleUpdate)
-        .on(RoomEvent.TrackUnmuted, handleUpdate)
-        .on(RoomEvent.LocalTrackPublished, handleUpdate)
-        .on(RoomEvent.LocalTrackUnpublished, handleUpdate)
-        .on(RoomEvent.ParticipantConnected, handleUpdate)
-        .on(RoomEvent.ParticipantDisconnected, handleUpdate)
-        .on(RoomEvent.AudioPlaybackStatusChanged, () => {
-          setCanPlaybackAudio(room.canPlaybackAudio);
-        })
-        .on(RoomEvent.Disconnected, () => {
-          if (callStatusRef.current === 'connected') {
-            handleLocalHangup(true);
-          }
-        });
-
-      await room.connect(wsUrl, token);
-
-      room.startAudio().catch(() => {
-        setCanPlaybackAudio(room.canPlaybackAudio);
-      });
-
-      await room.localParticipant.setMicrophoneEnabled(true);
-      if (callType === 'video') {
-        await room.localParticipant.setCameraEnabled(true);
-        setIsVideoDisabled(false);
-        await applyAudioOutputRoute(true, room);
-      } else {
-        setIsVideoDisabled(true);
-        await applyAudioOutputRoute(false, room);
-      }
-
-      lastAppliedModeRef.current = callType;
-      initiatedAtRef.current = new Date().toISOString();
-      syncMediaFromRoom(room);
     } catch (err) {
       console.error('LiveKit room join failed:', err);
       throw err;
     } finally {
       isJoiningRoomRef.current = false;
     }
-  }, [applyAudioOutputRoute, currentProfile, handleLocalHangup, syncMediaFromRoom]);
+  }, [acquireLocalCallTracks, attachRoomListeners, connectAndPublishRoom, createConfiguredRoom, currentProfile]);
 
   const acceptIncomingCall = useCallback(async (targetCallId: string, targetCall: CallNode) => {
-    if (!currentUserId || !rtdb) return;
+    if (!currentUserId || !rtdb || isAcceptingRef.current) return;
 
+    isAcceptingRef.current = true;
+    setIsAccepting(true);
     synth.releaseAudioContext();
     setIsMuted(false);
     const liveMode = targetCall.mode || targetCall.meta.type;
@@ -536,17 +697,79 @@ export function CallsManager() {
 
     try {
       const roomName = targetCall.meetingId || targetCallId;
+      const isGroup = Boolean(targetCall.meta?.is_group);
+      const prefetched =
+        prefetchedSessionRef.current?.roomName === roomName
+          ? prefetchedSessionRef.current
+          : null;
+      prefetchedSessionRef.current = null;
+
+      if (roomRef.current && roomRef.current !== prefetched?.room) {
+        try {
+          roomRef.current.removeAllListeners();
+          await roomRef.current.disconnect(true);
+        } catch (_) {}
+      }
+
+      const room = prefetched?.room || createConfiguredRoom(isGroup);
+      roomRef.current = room;
+      attachRoomListeners(room);
+
+      // Unlock audio playback synchronously within the user's Accept tap gesture
+      room.startAudio().catch(() => {
+        setCanPlaybackAudio(room.canPlaybackAudio);
+      });
+
+      const myName = currentProfile?.full_name || currentProfile?.username || 'Socium User';
+      const tokenPromise = prefetched?.tokenPromise || getLiveKitCallToken(roomName, myName);
+
+      // Synchronously prompt for mic (audio) or mic+cam (video) immediately on Accept tap,
+      // while DNS/TLS/token connection runs concurrently
+      const tracksPromise = acquireLocalCallTracks(room, liveMode, targetCallId);
+
+      isJoiningRoomRef.current = true;
+      try {
+        await connectAndPublishRoom({
+          room,
+          tokenPromise,
+          tracksPromise,
+          callType: liveMode,
+          guardCallId: targetCallId,
+        });
+      } finally {
+        isJoiningRoomRef.current = false;
+      }
+
       await Promise.all([
         set(ref(rtdb, `calls/${targetCallId}/participants/${currentUserId}/status`), 'accepted'),
         set(ref(rtdb, `calls/${targetCallId}/status`), 'accepted'),
-        joinLiveKitCall(roomName, liveMode, Boolean(targetCall.meta?.is_group)),
       ]);
+
       setCallStatus('connected');
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to accept LiveKit call:', err);
+      const errName = err?.name || '';
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        toast.error(
+          liveMode === 'video'
+            ? 'Camera and microphone permissions are required to answer video calls'
+            : 'Microphone permission is required to answer calls'
+        );
+      }
+      try {
+        await set(ref(rtdb, `calls/${targetCallId}/participants/${currentUserId}/status`), 'declined');
+        await set(ref(rtdb, `user_calls/${currentUserId}/active`), null);
+        if (!targetCall.meta?.is_group) {
+          await set(ref(rtdb, `calls/${targetCallId}/status`), 'ended');
+          await set(ref(rtdb, `user_calls/${targetCall.meta.caller_id}/active`), null);
+        }
+      } catch (_) {}
       handleLocalHangup();
+    } finally {
+      isAcceptingRef.current = false;
+      setIsAccepting(false);
     }
-  }, [currentUserId, handleLocalHangup, joinLiveKitCall]);
+  }, [acquireLocalCallTracks, attachRoomListeners, connectAndPublishRoom, createConfiguredRoom, currentProfile, currentUserId, handleLocalHangup]);
 
   const declineCallById = useCallback(async (targetCallId: string, targetCall: CallNode | null) => {
     if (!currentUserId || !rtdb) return;
@@ -657,19 +880,22 @@ export function CallsManager() {
           if (!selfPart) return;
 
           if (selfPart.status === 'ringing') {
+            const roomName = callData.meetingId || targetCallId;
+            prefetchCallSession(roomName, Boolean(callData.meta?.is_group));
+
             if (autoAnswerCallIdRef.current === targetCallId) {
               autoAnswerCallIdRef.current = null;
               acceptIncomingCall(targetCallId, callData);
-            } else if (callStatusRef.current !== 'ringing_incoming' && callStatusRef.current !== 'connected') {
+            } else if (callStatusRef.current !== 'ringing_incoming' && callStatusRef.current !== 'connected' && !isAcceptingRef.current) {
               setCallStatus('ringing_incoming');
               synth.startRinging();
             }
           } else if (selfPart.status === 'accepted') {
             synth.stopRinging();
-            if (callStatusRef.current !== 'connected') {
+            if (!isAcceptingRef.current && callStatusRef.current !== 'connected') {
               setCallStatus('connected');
             }
-            if (!roomRef.current && !isJoiningRoomRef.current) {
+            if (!roomRef.current && !isJoiningRoomRef.current && !isAcceptingRef.current) {
               joinLiveKitCall(callData.meetingId || targetCallId, nextMode, Boolean(callData.meta?.is_group)).catch(() => handleLocalHangup());
             }
           } else if (selfPart.status === 'declined') {
@@ -700,11 +926,14 @@ export function CallsManager() {
       if (!chat) return;
       if (callStatusRef.current !== 'idle') return;
 
+      const callType = (type === 'video' ? 'video' : 'audio') as 'audio' | 'video';
+      const isGroup = Boolean(chat.isGroup);
+
       setIsMuted(false);
       setIsMinimized(false);
       setShowControls(true);
-      setIsVideoDisabled(type !== 'video');
-      setIsSpeakerOn(type === 'video');
+      setIsVideoDisabled(callType !== 'video');
+      setIsSpeakerOn(callType === 'video');
 
       const newCallId = `call_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
       setCallId(newCallId);
@@ -713,10 +942,23 @@ export function CallsManager() {
       callStatusRef.current = 'ringing_outgoing';
       synth.startRinging();
 
+      // Immediately construct Room & trigger permission prompt on the Call tap gesture (zero network wait)
+      const room = createConfiguredRoom(isGroup);
+      roomRef.current = room;
+      attachRoomListeners(room);
+
       const callerName = currentProfile?.full_name || currentProfile?.username || 'Socium User';
       const callerAvatar = currentProfile?.avatar_url || null;
-      const roomName = chat.isGroup ? chat.name : (chat.name || 'Socium Chat');
+      const roomName = isGroup ? chat.name : (chat.name || 'Socium Chat');
       const roomAvatar = chat.avatar_url || null;
+
+      const tracksPromise = acquireLocalCallTracks(room, callType, newCallId);
+      const tokenPromise = getLiveKitCallToken(newCallId, callerName).then((creds) => {
+        room.prepareConnection(creds.wsUrl, creds.token).catch(() => {});
+        return creds;
+      });
+      // Prevent unhandled rejection if caller cancels before token finishes
+      tokenPromise.catch(() => {});
 
       const meta: CallMeta = {
         id: newCallId,
@@ -724,13 +966,13 @@ export function CallsManager() {
         caller_name: callerName,
         caller_avatar: callerAvatar,
         chat_room_id: chat.id,
-        is_group: Boolean(chat.isGroup),
-        type: type as 'audio' | 'video',
+        is_group: isGroup,
+        type: callType,
         room_name: roomName,
         room_avatar: roomAvatar
       };
 
-      const recipients: string[] = chat.isGroup
+      const recipients: string[] = isGroup
         ? (chat.participants || []).map((p: any) => p.id || p.user_id).filter((uid: string) => uid && uid !== currentUserId)
         : [chat.id];
 
@@ -738,7 +980,7 @@ export function CallsManager() {
       for (const rid of recipients) {
         let pName = 'User';
         let pAvatar: string | null = null;
-        if (chat.isGroup && chat.participants) {
+        if (isGroup && chat.participants) {
           const matched = chat.participants.find((p: any) => (p.id || p.user_id) === rid);
           if (matched) {
             pName = matched.full_name || matched.username || 'User';
@@ -758,7 +1000,7 @@ export function CallsManager() {
 
       const freshCallNode: CallNode = {
         status: 'dialing',
-        mode: type as 'audio' | 'video',
+        mode: callType,
         meetingId: newCallId,
         meta,
         participants,
@@ -772,6 +1014,7 @@ export function CallsManager() {
         const callRefNode = ref(rtdb, `calls/${newCallId}`);
         const selfActiveCallRef = ref(rtdb, `user_calls/${currentUserId}/active`);
 
+        // Write signaling node & start push ring loop immediately without waiting on LiveKit or permissions
         const rtdbWritePromise = (async () => {
           await Promise.all([
             set(callRefNode, freshCallNode),
@@ -784,31 +1027,26 @@ export function CallsManager() {
             onDisconnect(ref(rtdb, `user_calls/${rid}/active`)).set(null);
           }
           subscribeToCallNode(newCallId);
+
+          // Insert initial call bubble in chat ONCE
+          supabase.from('messages').insert({
+            sender_id: currentUserId,
+            receiver_id: isGroup ? null : chat.id,
+            group_chat_id: isGroup ? chat.id : null,
+            content: callType === 'audio' ? '📞 Audio Call' : '🎥 Video Call',
+            media_type: callType === 'audio' ? 'call_audio' : 'call_video'
+          }).then(({ error }) => {
+            if (error) console.warn('Failed to insert call bubble:', error.message);
+          });
+
+          startCallRinger({
+            callId: newCallId,
+            recipientIds: recipients,
+            callerName,
+            callType,
+            isGroup,
+          });
         })();
-
-        await Promise.all([
-          rtdbWritePromise,
-          joinLiveKitCall(newCallId, type as 'audio' | 'video', Boolean(chat.isGroup)),
-        ]);
-
-        // Insert initial call bubble in chat ONCE (preserves initial call type regardless of later switches)
-        supabase.from('messages').insert({
-          sender_id: currentUserId,
-          receiver_id: chat.isGroup ? null : chat.id,
-          group_chat_id: chat.isGroup ? chat.id : null,
-          content: type === 'audio' ? '📞 Audio Call' : '🎥 Video Call',
-          media_type: type === 'audio' ? 'call_audio' : 'call_video'
-        }).then(({ error }) => {
-          if (error) console.warn('Failed to insert call bubble:', error.message);
-        });
-
-        startCallRinger({
-          callId: newCallId,
-          recipientIds: recipients,
-          callerName,
-          callType: type as 'audio' | 'video',
-          isGroup: Boolean(chat.isGroup),
-        });
 
         // Auto-end unanswered outgoing calls after 38 seconds
         ringTimeoutRef.current = setTimeout(async () => {
@@ -824,9 +1062,34 @@ export function CallsManager() {
             handleLocalHangup();
           }
         }, 38000);
-      } catch (err) {
-        console.error('Failed to establish outgoing LiveKit call:', err);
+
+        isJoiningRoomRef.current = true;
         try {
+          await Promise.all([
+            rtdbWritePromise,
+            connectAndPublishRoom({
+              room,
+              tokenPromise,
+              tracksPromise,
+              callType,
+              guardCallId: newCallId,
+            }),
+          ]);
+        } finally {
+          isJoiningRoomRef.current = false;
+        }
+      } catch (err: any) {
+        console.error('Failed to establish outgoing LiveKit call:', err);
+        const errName = err?.name || '';
+        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+          toast.error(
+            callType === 'video'
+              ? 'Camera and microphone permissions are required to start video calls'
+              : 'Microphone permission is required to start calls'
+          );
+        }
+        try {
+          await set(ref(rtdb, `calls/${newCallId}/status`), 'ended');
           await set(ref(rtdb, `user_calls/${currentUserId}/active`), null);
           for (const rid of recipients) {
             await set(ref(rtdb, `user_calls/${rid}/active`), null);
@@ -858,6 +1121,9 @@ export function CallsManager() {
           autoAnswerCallIdRef.current = null;
           return;
         }
+
+        const roomName = callData.meetingId || targetCallId;
+        prefetchCallSession(roomName, Boolean(callData.meta?.is_group));
 
         setCallId(targetCallId);
         callIdRef.current = targetCallId;
@@ -904,7 +1170,20 @@ export function CallsManager() {
       window.removeEventListener('openIncomingCall', handleOpenIncomingCallEvent);
       window.removeEventListener('declineIncomingCall', handleDeclineIncomingCallEvent);
     };
-  }, [currentUserId, currentProfile, acceptIncomingCall, applyLocalMediaForMode, declineCallById, handleLocalHangup, joinLiveKitCall]);
+  }, [
+    acquireLocalCallTracks,
+    acceptIncomingCall,
+    applyLocalMediaForMode,
+    attachRoomListeners,
+    connectAndPublishRoom,
+    createConfiguredRoom,
+    currentProfile,
+    currentUserId,
+    declineCallById,
+    handleLocalHangup,
+    joinLiveKitCall,
+    prefetchCallSession,
+  ]);
 
   // Capture cold-start push deep-link events even before currentProfile finishes loading
   useEffect(() => {
@@ -1255,7 +1534,7 @@ export function CallsManager() {
 
                   {/* Clean duration (without "ACTIVE — ") */}
                   <p className="text-white/75 text-sm mt-2.5 tracking-wider font-medium tabular-nums pointer-events-none">
-                    {isRingingIncoming && 'Incoming call'}
+                    {isRingingIncoming && (isAccepting ? 'Connecting...' : 'Incoming call')}
                     {isRingingOutgoing && 'Ringing...'}
                     {isConnected && formatTime(callDuration)}
                   </p>
@@ -1441,12 +1720,15 @@ export function CallsManager() {
                       <div className="flex flex-col items-center gap-3">
                         <motion.button
                           whileTap={{ scale: 0.88 }}
+                          disabled={isAccepting}
                           onClick={handleAcceptCall}
-                          className="w-20 h-20 rounded-full bg-emerald-500 hover:bg-emerald-600 flex items-center justify-center text-white shadow-xl border border-white/5 cursor-pointer"
+                          className={`w-20 h-20 rounded-full bg-emerald-500 hover:bg-emerald-600 flex items-center justify-center text-white shadow-xl border border-white/5 cursor-pointer transition-opacity ${isAccepting ? 'opacity-60 animate-pulse' : ''}`}
                         >
                           <Phone size={32} className="translate-y-[1px]" />
                         </motion.button>
-                        <span className="text-xs font-semibold text-white/50 tracking-wider">Accept</span>
+                        <span className="text-xs font-semibold text-white/50 tracking-wider">
+                          {isAccepting ? 'Connecting' : 'Accept'}
+                        </span>
                       </div>
                     </motion.div>
                   ) : (

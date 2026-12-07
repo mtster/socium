@@ -45,7 +45,7 @@ export interface StartRingLoopParams {
 
 /**
  * Triggers a single Supabase Edge Function invocation (`livekit-call`)
- * that handles the continuous ~3.5s push ringing loop server-side and exits
+ * that handles the continuous ~5s push ringing loop server-side and exits
  * automatically when the call is answered, declined, or ended in RTDB.
  */
 export async function startCallRinger({

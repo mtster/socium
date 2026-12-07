@@ -391,9 +391,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
 
     if (incomingCallId) {
       window.history.replaceState({}, document.title, window.location.pathname);
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('openIncomingCall', { detail: { callId: incomingCallId, autoAnswer } }));
-      }, 100);
+      window.dispatchEvent(new CustomEvent('openIncomingCall', { detail: { callId: incomingCallId, autoAnswer } }));
       return;
     }
 
@@ -476,9 +474,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
         const targetUrl = data.url;
 
         if (callId) {
-          setTimeout(() => {
-            window.dispatchEvent(new CustomEvent('openIncomingCall', { detail: { callId, autoAnswer } }));
-          }, 100);
+          window.dispatchEvent(new CustomEvent('openIncomingCall', { detail: { callId, autoAnswer } }));
           return;
         }
 

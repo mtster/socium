@@ -16,19 +16,23 @@ export function VideoPlayer({ stream, muted = false, mirror = false, className =
     if (!videoEl) return;
 
     if (stream) {
-      if (videoEl.srcObject !== stream) {
+      const currentStream = videoEl.srcObject instanceof MediaStream ? videoEl.srcObject : null;
+      const nextTrackId = stream.getVideoTracks()[0]?.id;
+      const currentTrackId = currentStream?.getVideoTracks()[0]?.id;
+
+      if (currentStream !== stream && (!nextTrackId || nextTrackId !== currentTrackId)) {
         try {
           videoEl.srcObject = stream;
         } catch (e) {
           console.warn("Error assigning stream to video element:", e);
         }
       }
-      // Guarantee play execution
-      videoEl.play().catch(err => {
-        // Safe rejection for browser autoplay permissions
-        console.warn("Autoplay was caught/blocked - awaiting user interaction:", err);
-      });
-    } else {
+      if (videoEl.paused) {
+        videoEl.play().catch(err => {
+          console.warn("Autoplay was caught/blocked - awaiting user interaction:", err);
+        });
+      }
+    } else if (videoEl.srcObject !== null) {
       videoEl.srcObject = null;
     }
   }, [stream]);
@@ -39,6 +43,7 @@ export function VideoPlayer({ stream, muted = false, mirror = false, className =
       autoPlay
       playsInline
       muted={muted}
+      disablePictureInPicture
       className={`${mirror ? '-scale-x-100 ' : ''}${className}`}
       style={style}
     />
