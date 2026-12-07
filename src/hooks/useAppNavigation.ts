@@ -12,6 +12,12 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
   const [activeTab, setActiveTabState] = useState('feed');
   const previousTabRef = useRef('feed');
   const activeTabRef = useRef('feed');
+  const zCounterRef = useRef(1);
+  const [tabZIndices, setTabZIndices] = useState<Record<string, number>>({
+    feed: 1,
+    chat: 0,
+    profile: 0,
+  });
   const mainRef = useRef<HTMLElement>(null);
 
   if (typeof window !== 'undefined' && !(window as any).currentActiveTab) {
@@ -23,6 +29,10 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     (window as any).currentActiveTab = tab;
     previousTabRef.current = activeTabRef.current;
     activeTabRef.current = tab;
+    if (tab === 'feed' || tab === 'chat' || tab === 'profile') {
+      const nextZ = ++zCounterRef.current;
+      setTabZIndices(prev => ({ ...prev, [tab]: nextZ }));
+    }
     setActiveTabState(tab);
   };
   
@@ -737,6 +747,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     setActiveTab,
     previousTabRef,
     activeTabRef,
+    tabZIndices,
     mainRef,
     viewingProfileId,
     setViewingProfileId,

@@ -9,7 +9,7 @@ import FeedInbox from './components/feed/FeedInbox';
 import ProfileView from './components/Profile';
 import Chat from './components/Chat';
 import { Profile, Post } from './types';
-import { motion, AnimatePresence, useMotionValue, animate } from 'motion/react';
+import { motion, AnimatePresence, useMotionValue, useTransform, animate } from 'motion/react';
 import AddToHomeScreenModal from './components/AddToHomeScreenModal';
 import CompleteProfileModal from './components/CompleteProfileModal';
 import SharePostModal from './components/SharePostModal';
@@ -92,6 +92,7 @@ export default function App() {
     setActiveTab,
     previousTabRef,
     activeTabRef,
+    tabZIndices,
     mainRef,
     viewingProfileId,
     setViewingProfileId,
@@ -139,7 +140,8 @@ export default function App() {
   const isMovingRight = currentWeight > prevWeight;
   const isFromCreate = previousTabRef.current === 'create';
 
-  const feedX = useMotionValue('0%');
+  const feedProgress = useMotionValue(0);
+  const feedX = useTransform(feedProgress, (v) => `${v}%`);
   const feedAnimControlsRef = useRef<ReturnType<typeof animate> | null>(null);
 
   useLayoutEffect(() => {
@@ -147,19 +149,19 @@ export default function App() {
       const prev = previousTabRef.current;
       if (prev === 'chat' || prev === 'profile') {
         feedAnimControlsRef.current?.stop();
-        feedX.set('-100%');
-        feedAnimControlsRef.current = animate(feedX, '0%', {
+        feedProgress.set(-100);
+        feedAnimControlsRef.current = animate(feedProgress, 0, {
           type: 'tween',
           duration: 0.28,
           ease: [0.22, 1, 0.36, 1],
         });
       } else {
         feedAnimControlsRef.current?.stop();
-        feedX.set('0%');
+        feedProgress.set(0);
       }
     } else {
       feedAnimControlsRef.current?.stop();
-      feedX.set('0%');
+      feedProgress.set(0);
     }
   }, [activeTab]);
 
@@ -402,60 +404,86 @@ export default function App() {
         ref={mainRef} 
         className="flex-1 overflow-hidden relative"
       >
-        {/* Persistent Feed Container: remains mounted across tab switches so posts, decoded photos, and scroll height never reset */}
-        <motion.div
-          ref={feedScrollRef}
-          data-tab="feed"
-          style={{ x: feedX }}
-          onScroll={(e) => {
-            if (activeTab === 'feed') {
-              useStore.getState().setFeedScrollPos(e.currentTarget.scrollTop);
-            }
-          }}
-          aria-hidden={activeTab !== 'feed'}
-          className={`absolute inset-0 overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-black ${
-            activeTab === 'feed' ? 'pointer-events-auto z-30' : 'pointer-events-none z-10'
-          }`}
-        >
-          <Feed currentUserId={session.user.id} onUserClick={handleUserClick} activeTab={activeTab} />
-        </motion.div>
+        <div className="absolute inset-0 isolate">
+          {/* Persistent Feed Container: remains mounted across tab switches so posts, decoded photos, and scroll height never reset */}
+          <motion.div
+            ref={feedScrollRef}
+            data-tab="feed"
+            style={{ x: feedX, zIndex: tabZIndices.feed }}
+            onScroll={(e) => {
+              if (activeTab === 'feed') {
+                useStore.getState().setFeedScrollPos(e.currentTarget.scrollTop);
+              }
+            }}
+            aria-hidden={activeTab !== 'feed'}
+            className={`absolute inset-0 overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-black ${
+              activeTab === 'feed' ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+          >
+            <Feed currentUserId={session.user.id} onUserClick={handleUserClick} activeTab={activeTab} />
+          </motion.div>
 
-        <AnimatePresence mode="sync">
-           {activeTab === 'profile' && (
-             <motion.div 
-               key="profile"
-               data-tab="profile"
-               initial={isFromCreate ? false : { x: isMovingRight ? '100%' : '-100%', opacity: 1 }} 
-               animate={{ x: 0, opacity: 1 }} 
-               exit={{ opacity: 0.999, transition: { duration: 0.3, ease: 'linear' } }} 
-               transition={{ type: 'tween', duration: 0.28, ease: [0.22, 1, 0.36, 1] }} 
-               className={`absolute inset-0 overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-black ${
-                 activeTab === 'profile' ? 'pointer-events-auto z-30' : 'pointer-events-none z-20'
-               }`}
-             >
-               {profile ? (
-                 <ProfileView 
-                   profile={profile} 
-                   posts={userPosts} 
-                   isOwnProfile={true}
-                   currentUserId={session.user.id}
-                   onUserClick={handleUserClick}
-                   onDeletePost={handleDeletePost}
-                   onLikePost={handleLikeProfilePost}
-                   onRefetch={() => { fetchUserPosts(session.user.id, session.user.id, true); }}
-                   hasMorePosts={hasMoreUserPosts}
-                   isLoadingMorePosts={isFetchingMoreUserPosts}
-                   onLoadMorePosts={() => fetchMoreUserPosts(session.user.id, session.user.id)}
+          <AnimatePresence mode="sync">
+             {activeTab === 'profile' && (
+               <motion.div 
+                 key="profile"
+                 data-tab="profile"
+                 style={{ zIndex: tabZIndices.profile }}
+                 initial={isFromCreate ? false : { x: isMovingRight ? '100%' : '-100%', opacity: 1 }} 
+                 animate={{ x: 0, opacity: 1 }} 
+                 exit={{ opacity: 0.999, transition: { duration: 0.3, ease: 'linear' } }} 
+                 transition={{ type: 'tween', duration: 0.28, ease: [0.22, 1, 0.36, 1] }} 
+                 className={`absolute inset-0 overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-black ${
+                   activeTab === 'profile' ? 'pointer-events-auto' : 'pointer-events-none'
+                 }`}
+               >
+                 {profile ? (
+                   <ProfileView 
+                     profile={profile} 
+                     posts={userPosts} 
+                     isOwnProfile={true}
+                     currentUserId={session.user.id}
+                     onUserClick={handleUserClick}
+                     onDeletePost={handleDeletePost}
+                     onLikePost={handleLikeProfilePost}
+                     onRefetch={() => { fetchUserPosts(session.user.id, session.user.id, true); }}
+                     hasMorePosts={hasMoreUserPosts}
+                     isLoadingMorePosts={isFetchingMoreUserPosts}
+                     onLoadMorePosts={() => fetchMoreUserPosts(session.user.id, session.user.id)}
+                   />
+                 ) : (
+                   <div className="flex flex-col items-center justify-center pt-40 px-4 text-center">
+                      <div className="w-8 h-8 border-2 border-white/20 border-t-white rounded-full animate-spin mb-4" />
+                      <p className="text-white/50 text-sm">Building profile...</p>
+                   </div>
+                 )}
+               </motion.div>
+             )}
+
+             {activeTab === 'chat' && (
+               <motion.div 
+                 key="chat" 
+                 style={{ zIndex: tabZIndices.chat }}
+                 initial={isFromCreate ? false : { x: isMovingRight ? '100%' : '-100%', opacity: 1 }} 
+                 animate={{ x: 0, opacity: 1 }} 
+                 exit={{ opacity: 0.999, transition: { duration: 0.3, ease: 'linear' } }} 
+                 transition={{ type: 'tween', duration: 0.28, ease: [0.22, 1, 0.36, 1] }} 
+                 className={`absolute inset-0 flex flex-col bg-black ${
+                   activeTab === 'chat' ? 'pointer-events-auto' : 'pointer-events-none'
+                 }`}
+               >
+                 <Chat 
+                   currentUserId={session.user.id} 
+                   initialActiveChat={initialActiveChat}
+                   onCloseChat={() => setInitialActiveChat(null)}
+                   onChatStateChange={setIsChatRoomOpen}
                  />
-               ) : (
-                 <div className="flex flex-col items-center justify-center pt-40 px-4 text-center">
-                    <div className="w-8 h-8 border-2 border-white/20 border-t-white rounded-full animate-spin mb-4" />
-                    <p className="text-white/50 text-sm">Building profile...</p>
-                 </div>
-               )}
-             </motion.div>
-           )}
+               </motion.div>
+             )}
+          </AnimatePresence>
+        </div>
 
+        <AnimatePresence>
            {activeTab === 'create' && (
              <CreatePost 
                 key="create"
@@ -470,29 +498,8 @@ export default function App() {
                 onCancel={() => setActiveTab('feed')}
              />
            )}
-
-           {activeTab === 'chat' && (
-             <motion.div 
-               key="chat" 
-               initial={isFromCreate ? false : { x: isMovingRight ? '100%' : '-100%', opacity: 1 }} 
-               animate={{ x: 0, opacity: 1 }} 
-               exit={{ opacity: 0.999, transition: { duration: 0.3, ease: 'linear' } }} 
-               transition={{ type: 'tween', duration: 0.28, ease: [0.22, 1, 0.36, 1] }} 
-               className={`absolute inset-0 flex flex-col bg-black ${
-                 activeTab === 'chat' ? 'pointer-events-auto z-30' : 'pointer-events-none z-20'
-               }`}
-             >
-               <Chat 
-                 currentUserId={session.user.id} 
-                 initialActiveChat={initialActiveChat}
-                 onCloseChat={() => setInitialActiveChat(null)}
-                 onChatStateChange={setIsChatRoomOpen}
-               />
-             </motion.div>
-           )}
         </AnimatePresence>
-        
-        </main>
+      </main>
 
       {/* Overlay for Other Profile (portaled to body above ChatRoom) */}
       {typeof document !== 'undefined' && createPortal(
