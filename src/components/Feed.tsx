@@ -23,6 +23,8 @@ export default function Feed({ currentUserId, onUserClick, activeTab }: FeedProp
   const [loading, setLoading] = useState(feedPosts.length === 0);
   const sentinelRef = React.useRef<HTMLDivElement>(null);
 
+  const feedRootRef = React.useRef<HTMLDivElement>(null);
+
   const activeTabRef = React.useRef(activeTab);
   useEffect(() => {
     activeTabRef.current = activeTab;
@@ -44,14 +46,16 @@ export default function Feed({ currentUserId, onUserClick, activeTab }: FeedProp
         });
       }
     }
-    
-    // Restore scroll position with requestAnimationFrame to ensure layout is ready
-    const mainEl = document.querySelector('main');
-    if (mainEl) {
+
+    const scrollEl =
+      (feedRootRef.current?.closest('[data-tab="feed"]') as HTMLElement | null) ||
+      (document.querySelector('[data-tab="feed"]') as HTMLElement | null);
+
+    if (scrollEl) {
       const savedPos = useStore.getState().feedScrollPos;
       if (savedPos > 0) {
         requestAnimationFrame(() => {
-          if (mainEl) mainEl.scrollTop = savedPos;
+          scrollEl.scrollTop = savedPos;
         });
       }
     }
@@ -72,21 +76,20 @@ export default function Feed({ currentUserId, onUserClick, activeTab }: FeedProp
       }
     };
 
-    if (mainEl) {
-      mainEl.addEventListener('scroll', handleScroll, { passive: true });
+    if (scrollEl) {
+      scrollEl.addEventListener('scroll', handleScroll, { passive: true });
     }
 
     const handleResetTab = (e: any) => {
       if (e.detail?.tabId === 'feed') {
-        const mainEl = document.querySelector('main');
-        if (mainEl) mainEl.scrollTo({ top: 0, behavior: 'smooth' });
+        if (scrollEl) scrollEl.scrollTo({ top: 0, behavior: 'smooth' });
         useStore.getState().setFeedScrollPos(0);
       }
     };
     window.addEventListener('resetTab', handleResetTab);
     return () => {
-      if (mainEl) {
-        mainEl.removeEventListener('scroll', handleScroll);
+      if (scrollEl) {
+        scrollEl.removeEventListener('scroll', handleScroll);
       }
       window.removeEventListener('resetTab', handleResetTab);
     };
@@ -96,16 +99,20 @@ export default function Feed({ currentUserId, onUserClick, activeTab }: FeedProp
   useEffect(() => {
     if (!sentinelRef.current || !hasMoreFeedPosts || loading) return;
 
+    const scrollEl =
+      (feedRootRef.current?.closest('[data-tab="feed"]') as HTMLElement | null) ||
+      null;
+
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0]?.isIntersecting) {
+        if (entries[0]?.isIntersecting && activeTabRef.current === 'feed') {
           const state = useStore.getState();
           if (state.hasMoreFeedPosts && !state.isFetchingMoreFeedPosts) {
             state.fetchMoreFeedPosts(currentUserId);
           }
         }
       },
-      { root: null, rootMargin: '800px', threshold: 0 }
+      { root: scrollEl, rootMargin: '800px', threshold: 0 }
     );
 
     observer.observe(sentinelRef.current);
@@ -172,7 +179,7 @@ export default function Feed({ currentUserId, onUserClick, activeTab }: FeedProp
   }
 
   return (
-    <div className="pb-6 pt-4">
+    <div ref={feedRootRef} className="pb-6 pt-4">
       {feedPosts.length > 0 ? (
         <>
           {feedPosts.map((post: Post) => (

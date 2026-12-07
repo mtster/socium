@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from './lib/supabase';
 import BottomNav from './components/BottomNav';
 import AuthView from './components/Auth';
@@ -40,6 +40,7 @@ export default function App() {
   } = useStore();
 
   const [session, setSession] = useState<any>(undefined);
+  const feedScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Eruda Tap System
   const [headerTapCount, setHeaderTapCount] = useState(0);
@@ -194,6 +195,16 @@ export default function App() {
       fetchUserPosts(session.user.id, session.user.id);
     }
   }, [activeTab, session?.user?.id]);
+
+  // Safety guard: ensure kept-alive Feed retains its exact scrollTop if browser ever resets an offscreen container
+  useEffect(() => {
+    if (activeTab === 'feed' && feedScrollRef.current) {
+      const savedPos = useStore.getState().feedScrollPos;
+      if (savedPos > 0 && Math.abs(feedScrollRef.current.scrollTop - savedPos) > 2) {
+        feedScrollRef.current.scrollTop = savedPos;
+      }
+    }
+  }, [activeTab]);
 
   const handleLikeProfilePost = async (postId: string, isLiked: boolean) => {
     // Optimistic Update
@@ -365,38 +376,36 @@ export default function App() {
         ref={mainRef} 
         className="flex-1 overflow-hidden relative"
       >
+        {/* Persistent Feed Container: remains mounted across tab switches so posts, decoded photos, and scroll height never reset */}
+        <motion.div
+          ref={feedScrollRef}
+          data-tab="feed"
+          initial={false}
+          animate={{ x: activeTab === 'feed' ? '0%' : '-100%' }}
+          transition={{ type: 'spring', damping: 26, stiffness: 220 }}
+          onScroll={(e) => {
+            if (activeTab === 'feed') {
+              useStore.getState().setFeedScrollPos(e.currentTarget.scrollTop);
+            }
+          }}
+          aria-hidden={activeTab !== 'feed'}
+          className={`absolute inset-0 overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-black ${
+            activeTab === 'feed' ? 'pointer-events-auto z-10' : 'pointer-events-none z-0'
+          }`}
+        >
+          <Feed currentUserId={session.user.id} onUserClick={handleUserClick} activeTab={activeTab} />
+        </motion.div>
+
         <AnimatePresence mode="popLayout">
-           {activeTab === 'feed' && (
-             <motion.div 
-               key="feed" 
-               initial={{ x: isMovingRight ? '100%' : '-100%' }} 
-               animate={{ x: 0 }} 
-               exit={{ x: isMovingRight ? '-100%' : '100%' }} 
-               transition={{ type: 'spring', damping: 26, stiffness: 220 }} 
-               className="absolute inset-0 overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-black"
-               ref={(node) => {
-                 if (node) {
-                   node.scrollTop = useStore.getState().feedScrollPos;
-                 }
-               }}
-               onScroll={(e) => {
-                 if ((window as any).currentActiveTab === 'feed') {
-                   useStore.getState().setFeedScrollPos(e.currentTarget.scrollTop);
-                 }
-               }}
-             >
-               <Feed currentUserId={session.user.id} onUserClick={handleUserClick} activeTab={activeTab} />
-             </motion.div>
-           )}
-           
            {activeTab === 'profile' && (
              <motion.div 
-               key="profile" 
+               key="profile"
+               data-tab="profile"
                initial={{ x: isMovingRight ? '100%' : '-100%' }} 
                animate={{ x: 0 }} 
                exit={{ x: isMovingRight ? '-100%' : '100%' }} 
                transition={{ type: 'spring', damping: 26, stiffness: 220 }} 
-               className="absolute inset-0 overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-black"
+               className="absolute inset-0 z-20 overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-black"
              >
                {profile ? (
                  <ProfileView 

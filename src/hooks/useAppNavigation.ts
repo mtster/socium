@@ -111,7 +111,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     if (userId === session.user.id && !forcePopup) {
       setViewingProfileId(null);
       setActiveTab('profile');
-      mainRef.current?.querySelector('.overflow-y-auto')?.scrollTo(0, 0);
+      mainRef.current?.querySelector('[data-tab="profile"]')?.scrollTo(0, 0);
       return;
     }
 
@@ -277,9 +277,12 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
         return; // Just close the popup, do not scroll
       }
       
-      const scrollable = mainRef.current?.querySelector('.overflow-y-auto');
+      const tabId = e.detail?.tabId;
+      const scrollable =
+        (tabId ? mainRef.current?.querySelector(`[data-tab="${tabId}"]`) : null) ||
+        mainRef.current?.querySelector('.overflow-y-auto');
       
-      if (e.detail?.tabId === 'chat') {
+      if (tabId === 'chat') {
         if (initialActiveChat) {
           setInitialActiveChat(null);
         } else {
