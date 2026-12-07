@@ -106,7 +106,12 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     return { posts: collected, hasMorePosts, cursorCreatedAt: cursor };
   };
 
-  const handleUserClick = async (userId: string, forcePopup = false) => {
+  const handleUserClick = async (
+    userId: string,
+    forcePopup = false,
+    targetPostId?: string,
+    targetPostCreatedAt?: string
+  ) => {
     if (!session) return;
     if (userId === session.user.id && !forcePopup) {
       setViewingProfileId(null);
@@ -186,6 +191,58 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       cursorCreatedAt = nextPage.cursorCreatedAt;
     }
 
+    // If navigating directly to a shared post that is older than the first 5 posts, load down to it in one query
+    const pendingPostId =
+      targetPostId || (typeof window !== 'undefined' ? sessionStorage.getItem('scroll_to_post_id') : null);
+    if (pendingPostId && !finalPosts.some((p: any) => p.id === pendingPostId) && cursorCreatedAt && hasMorePosts) {
+      try {
+        let resolvedCreatedAt =
+          targetPostCreatedAt ||
+          (typeof window !== 'undefined' ? sessionStorage.getItem('scroll_to_post_created_at') : null);
+        if (!resolvedCreatedAt) {
+          const { data: targetRow } = await supabase
+            .from('posts')
+            .select('created_at')
+            .eq('id', pendingPostId)
+            .maybeSingle();
+          resolvedCreatedAt = targetRow?.created_at || null;
+        }
+
+        if (resolvedCreatedAt) {
+          let extraQuery = supabase
+            .from('posts')
+            .select('*, profiles(*), likes(user_id), comments(id)')
+            .eq('user_id', userId)
+            .lt('created_at', cursorCreatedAt)
+            .gte('created_at', resolvedCreatedAt);
+          if (currentUserId !== ADMIN_ID) {
+            extraQuery = extraQuery.lte('created_at', new Date().toISOString());
+          }
+          const { data: extraRows } = await extraQuery
+            .order('created_at', { ascending: false })
+            .limit(60);
+
+          if (extraRows && extraRows.length > 0) {
+            let mappedExtra = extraRows.map((p: any) => ({
+              ...p,
+              likes_count: p.likes?.length || 0,
+              has_liked: p.likes?.some((l: any) => l.user_id === currentUserId),
+              comments_count: p.comments?.length || 0
+            }));
+            if (needsConnCheck) {
+              mappedExtra = mappedExtra.filter((post: any) => isPostVisibleToUser(post, currentUserId, isConnection));
+            }
+            const existingIds = new Set(finalPosts.map((p: any) => p.id));
+            const uniqueExtra = mappedExtra.filter((p: any) => !existingIds.has(p.id));
+            finalPosts = [...finalPosts, ...uniqueExtra];
+            cursorCreatedAt = extraRows[extraRows.length - 1].created_at;
+          }
+        }
+      } catch (err) {
+        console.warn('Error loading posts down to target shared post:', err);
+      }
+    }
+
     setViewingProfileData({
       profile: pData,
       posts: finalPosts,
@@ -251,16 +308,25 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     const handleOpenProfile = (e: any) => {
       const targetUserId = e.detail?.userId;
       const forcePopup = e.detail?.forcePopup || false;
+      const postId = e.detail?.postId;
+      const createdAt = e.detail?.createdAt;
       if (session?.user?.id && targetUserId === session.user.id && !forcePopup) {
         setInitialActiveChat(null);
       }
-      handleUserClick(targetUserId, forcePopup);
+      handleUserClick(targetUserId, forcePopup, postId, createdAt);
     };
     
     const handleOpenOwnProfileAndScroll = (e: any) => {
       const postId = e.detail?.postId;
+      const createdAt = e.detail?.createdAt;
       if (postId) {
         sessionStorage.setItem("scroll_to_post_id", postId);
+        if (createdAt) {
+          sessionStorage.setItem("scroll_to_post_created_at", createdAt);
+        }
+        if (session?.user?.id) {
+          useStore.getState().ensureUserPostLoaded(session.user.id, postId, createdAt);
+        }
       }
       setInitialActiveChat(null);
       setViewingProfileId(null);

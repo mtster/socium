@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { supabase } from './lib/supabase';
 import BottomNav from './components/BottomNav';
 import AuthView from './components/Auth';
@@ -466,7 +467,8 @@ export default function App() {
         
         </main>
 
-      {/* Overlay for Other Profile */}
+      {/* Overlay for Other Profile (portaled to body above ChatRoom) */}
+      {typeof document !== 'undefined' && createPortal(
         <AnimatePresence>
            {viewingProfileId !== null && (
            <motion.div 
@@ -475,7 +477,7 @@ export default function App() {
              animate={{ opacity: 1, x: 0 }} 
              exit={{ opacity: 0, x: '100%' }}
              transition={{ type: "tween", duration: 0.3 }}
-             className="fixed inset-0 z-[80] bg-black overflow-y-auto"
+             className="fixed inset-0 z-[110] bg-black overflow-y-auto max-w-lg mx-auto"
              >
                <div style={{ display: isImageViewerOpen ? 'none' : 'block' }} className="sticky top-0 left-0 w-full z-50">
                  <AudioCallBanner withSafeArea />
@@ -540,7 +542,9 @@ export default function App() {
                )}
              </motion.div>
            )}
-        </AnimatePresence>
+        </AnimatePresence>,
+        document.body
+      )}
 
       {/* Navigation */}
       {(activeTab !== 'create' && !isImageViewerOpen && !isChatRoomOpen) && (

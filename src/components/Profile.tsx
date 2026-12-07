@@ -54,6 +54,7 @@ import { useStore } from '../store/useStore';
 
 export default function ProfileView({ profile, posts, isOwnProfile, currentUserId, onUserClick, onDeletePost, onLikePost, onRefetch, hasMorePosts = false, isLoadingMorePosts = false, onLoadMorePosts }: ProfileViewProps) {
   const { userPosts, hasUnseenRequest, markPendingRequestsAsSeen } = useStore();
+  const profileRootRef = useRef<HTMLDivElement>(null);
   const postsSentinelRef = useRef<HTMLDivElement>(null);
   const onLoadMorePostsRef = useRef(onLoadMorePosts);
   onLoadMorePostsRef.current = onLoadMorePosts;
@@ -137,30 +138,49 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
     setLocalAvatarHd(profile.avatar_hd_url || profile.avatar_url);
   }, [profile.avatar_url, profile.avatar_hd_url]);
 
+  const displayedPostsForScroll = isOwnProfile ? userPosts : posts;
+
   useEffect(() => {
     const targetPostId = sessionStorage.getItem('scroll_to_post_id');
-    if (targetPostId && posts && posts.some(p => p.id === targetPostId)) {
-      let attempts = 0;
-      const interval = setInterval(() => {
-        const element = document.getElementById(`post-card-${targetPostId}`);
-        attempts++;
-        if (element) {
-          clearInterval(interval);
-          sessionStorage.removeItem('scroll_to_post_id');
-          setTimeout(() => {
-            element.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            element.classList.add('animate-highlight-glow');
-            setTimeout(() => {
-              element.classList.remove('animate-highlight-glow');
-            }, 3000);
-          }, 100);
-        } else if (attempts > 30) {
-          clearInterval(interval);
-          sessionStorage.removeItem('scroll_to_post_id');
-        }
-      }, 150);
+    if (!targetPostId || !displayedPostsForScroll || !displayedPostsForScroll.some(p => p.id === targetPostId)) {
+      return;
     }
-  }, [posts]);
+
+    let attempts = 0;
+    let scrollTimer: ReturnType<typeof setTimeout> | null = null;
+    let glowCleanupTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const interval = setInterval(() => {
+      const rootEl = profileRootRef.current;
+      const element = rootEl?.querySelector(`[id="post-card-${targetPostId}"]`) as HTMLElement | null;
+      attempts++;
+
+      if (element) {
+        clearInterval(interval);
+        scrollTimer = setTimeout(() => {
+          sessionStorage.removeItem('scroll_to_post_id');
+          sessionStorage.removeItem('scroll_to_post_created_at');
+          element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          element.classList.remove('animate-highlight-glow');
+          void element.offsetWidth;
+          element.classList.add('animate-highlight-glow');
+          glowCleanupTimer = setTimeout(() => {
+            element.classList.remove('animate-highlight-glow');
+          }, 2700);
+        }, 320);
+      } else if (attempts > 30) {
+        clearInterval(interval);
+        sessionStorage.removeItem('scroll_to_post_id');
+        sessionStorage.removeItem('scroll_to_post_created_at');
+      }
+    }, 100);
+
+    return () => {
+      clearInterval(interval);
+      if (scrollTimer) clearTimeout(scrollTimer);
+      if (glowCleanupTimer) clearTimeout(glowCleanupTimer);
+    };
+  }, [displayedPostsForScroll, profile?.id]);
 
   useEffect(() => {
     const sentinel = postsSentinelRef.current;
@@ -363,7 +383,7 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
   };
 
   return (
-    <div className="pb-6 relative z-10">
+    <div ref={profileRootRef} className="pb-6 relative z-10">
       {/* Full Screen Image Viewer */}
       <ProfileImageViewer viewingImage={viewingImage} setViewingImage={setViewingImage} />
 

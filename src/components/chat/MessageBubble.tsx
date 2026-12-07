@@ -425,15 +425,25 @@ export const MessageBubble = React.memo(
                     transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
                     onClick={() => {
                       sessionStorage.setItem("scroll_to_post_id", sharedPost.id);
+                      if (sharedPost.created_at) {
+                        sessionStorage.setItem("scroll_to_post_created_at", sharedPost.created_at);
+                      } else {
+                        sessionStorage.removeItem("scroll_to_post_created_at");
+                      }
                       if (sharedPost.user_id === currentUserId) {
                         onCloseChat?.();
-                        window.dispatchEvent(new CustomEvent('openOwnProfileAndScroll', { detail: { postId: sharedPost.id } }));
+                        window.dispatchEvent(new CustomEvent('openOwnProfileAndScroll', {
+                          detail: { postId: sharedPost.id, createdAt: sharedPost.created_at }
+                        }));
                       } else {
-                        if (onOpenProfile) {
-                          onOpenProfile(sharedPost.user_id);
-                        } else {
-                          window.dispatchEvent(new CustomEvent('openProfile', { detail: { userId: sharedPost.user_id, forcePopup: true } }));
-                        }
+                        window.dispatchEvent(new CustomEvent('openProfile', {
+                          detail: {
+                            userId: sharedPost.user_id,
+                            forcePopup: true,
+                            postId: sharedPost.id,
+                            createdAt: sharedPost.created_at
+                          }
+                        }));
                       }
                     }}
                     className="w-56 cursor-pointer overflow-hidden rounded-[20px] bg-black border border-white/10 active:scale-98 transition-all duration-200"

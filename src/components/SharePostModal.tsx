@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Search, Send } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { supabase } from '../lib/supabase';
@@ -163,7 +164,9 @@ export default function SharePostModal() {
   const images = sharePost?.image_url?.split(',').filter(Boolean) || [];
   const hasImage = images.length > 0;
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <AnimatePresence>
       {sharePost && profile?.id && (
         <motion.div 
@@ -305,6 +308,7 @@ export default function SharePostModal() {
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 }
