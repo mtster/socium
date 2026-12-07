@@ -146,7 +146,7 @@ export default function CommentsModal({ post, currentUserId, onClose, onCommentA
                 >
                   {post.profiles?.full_name || post.profiles?.username}
                 </p>
-                {post.caption && <p className="text-sm text-white/80 mt-1 leading-relaxed">{renderClickableAndMentionText(post.caption, onUserClick)}</p>}
+                {post.caption && <p className="text-sm text-white/80 mt-1 leading-relaxed whitespace-pre-line">{renderClickableAndMentionText(post.caption, onUserClick)}</p>}
                 {post.image_url && (() => {
                   const images = post.image_url.split(',').filter(Boolean);
                   if (images.length === 0) return null;
@@ -215,7 +215,7 @@ export default function CommentsModal({ post, currentUserId, onClose, onCommentA
                   >
                     {comment.profiles?.full_name || comment.profiles?.username}
                   </p>
-                  <p className="text-sm text-white/90 leading-relaxed">{renderClickableAndMentionText(comment.content, onUserClick)}</p>
+                  <p className="text-sm text-white/90 leading-relaxed whitespace-pre-line">{renderClickableAndMentionText(comment.content, onUserClick)}</p>
                 </div>
                 <div className="flex items-center mt-2 space-x-4">
                   <span className="text-[10px] text-white/40">{formatDate(comment.created_at)}</span>

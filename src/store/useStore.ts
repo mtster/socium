@@ -367,52 +367,81 @@ export const useStore = create<AppState>((set, get) => ({
     if (get().userPosts.some(p => p.id === postId)) return;
 
     try {
+      const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
       let targetCreatedAt = createdAt;
+      let singleTargetRow: any = null;
+
       if (!targetCreatedAt) {
         const { data: postRow } = await supabase
           .from('posts')
-          .select('created_at')
+          .select('*, profiles(*), likes(user_id), comments(id)')
           .eq('id', postId)
+          .eq('user_id', userId)
           .maybeSingle();
+        singleTargetRow = postRow;
         targetCreatedAt = postRow?.created_at;
       }
       if (!targetCreatedAt) return;
 
-      const cursor = get().userPostsCursor;
-      let query = supabase
-        .from('posts')
-        .select('*, profiles(*), likes(user_id), comments(id)')
-        .eq('user_id', userId)
-        .gte('created_at', targetCreatedAt)
-        .order('created_at', { ascending: false })
-        .limit(60);
-
-      if (cursor) {
-        query = query.lt('created_at', cursor);
-      }
-
-      const { data } = await query;
-      if (!data || data.length === 0) return;
-
-      const processed = data.map((p: any) => ({
+      const mapOwnRow = (p: any) => ({
         ...p,
         likes_count: p.likes?.length || 0,
         has_liked: p.likes?.some((l: any) => l.user_id === userId),
         comments_count: p.comments?.length || 0
-      }));
-
-      const currentPosts = get().userPosts;
-      const existingIds = new Set(currentPosts.map(p => p.id));
-      const uniqueNew = processed.filter((p: any) => !existingIds.has(p.id));
-      const merged = [...currentPosts, ...uniqueNew].sort(
-        (a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-      );
-      const oldestMerged = merged[merged.length - 1]?.created_at || cursor;
-
-      set({
-        userPosts: merged as any,
-        userPostsCursor: oldestMerged
       });
+
+      const isOlderThanWeek = Date.now() - new Date(targetCreatedAt).getTime() > SEVEN_DAYS_MS;
+      const cursor = get().userPostsCursor;
+      let placedInChronology = false;
+
+      if (!isOlderThanWeek && cursor) {
+        const { data } = await supabase
+          .from('posts')
+          .select('*, profiles(*), likes(user_id), comments(id)')
+          .eq('user_id', userId)
+          .lt('created_at', cursor)
+          .gte('created_at', targetCreatedAt)
+          .order('created_at', { ascending: false })
+          .limit(30);
+
+        if (data && data.length > 0 && data.some((p: any) => p.id === postId)) {
+          const processed = data.map(mapOwnRow);
+          const currentPosts = get().userPosts;
+          const existingIds = new Set(currentPosts.map(p => p.id));
+          const uniqueNew = processed.filter((p: any) => !existingIds.has(p.id));
+          const merged = [...currentPosts, ...uniqueNew].sort(
+            (a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+          );
+          const oldestMerged = merged[merged.length - 1]?.created_at || cursor;
+
+          set({
+            userPosts: merged as any,
+            userPostsCursor: oldestMerged
+          });
+          placedInChronology = true;
+        }
+      }
+
+      if (!placedInChronology) {
+        if (!singleTargetRow) {
+          const { data: fetchedRow } = await supabase
+            .from('posts')
+            .select('*, profiles(*), likes(user_id), comments(id)')
+            .eq('id', postId)
+            .eq('user_id', userId)
+            .maybeSingle();
+          singleTargetRow = fetchedRow;
+        }
+        if (singleTargetRow) {
+          const mappedTarget = mapOwnRow(singleTargetRow);
+          const currentPosts = get().userPosts;
+          if (!currentPosts.some((p: any) => p.id === mappedTarget.id)) {
+            set({
+              userPosts: [mappedTarget, ...currentPosts] as any
+            });
+          }
+        }
+      }
     } catch (e) {
       console.warn('Could not load older user post for scroll target:', e);
     }

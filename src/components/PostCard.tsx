@@ -160,14 +160,15 @@ export default function PostCard({ post, currentUserId, onLike, onDelete, onUser
   }, [viewingImages]);
 
   return (
-    <motion.div 
-      id={`post-card-${post.id}`}
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      className="bg-black relative"
-    >
-      {/* Header */}
-      <div className="flex items-center justify-between px-4 pt-0 pb-3">
+    <>
+      <motion.div 
+        id={`post-card-${post.id}`}
+        initial={{ opacity: 0, y: 20 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="bg-black relative py-5"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between px-4 pt-0 pb-3">
         <div 
           className={cn("flex items-center space-x-3 group flex-1 min-w-0 pr-2", onUserClick ? "cursor-pointer" : "cursor-default")}
           onClick={() => onUserClick?.(post.user_id)}
@@ -357,8 +358,9 @@ export default function PostCard({ post, currentUserId, onLike, onDelete, onUser
           </button>
         </div>
       </div>
+      </motion.div>
 
-      <div className="w-full h-px bg-white/[0.08] my-8" />
+      <div className="w-full h-px bg-white/[0.08] my-2" />
 
       <AnimatePresence>
         {showComments && (
@@ -436,6 +438,6 @@ export default function PostCard({ post, currentUserId, onLike, onDelete, onUser
           />
         )}
       </AnimatePresence>
-    </motion.div>
+    </>
   );
 }

@@ -140,8 +140,29 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       initialQuery = initialQuery.lte('created_at', new Date().toISOString());
     }
 
-    // Fetch profile, first 5 posts, and connection status concurrently (zero waterfall)
-    const [profileRes, postsRes, connRes] = await Promise.all([
+    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+    const pendingPostId =
+      targetPostId || (typeof window !== 'undefined' ? sessionStorage.getItem('scroll_to_post_id') : null);
+    let resolvedCreatedAt =
+      targetPostCreatedAt ||
+      (typeof window !== 'undefined' ? sessionStorage.getItem('scroll_to_post_created_at') : null);
+
+    const isKnownOlderThanWeek = Boolean(
+      pendingPostId &&
+      resolvedCreatedAt &&
+      Date.now() - new Date(resolvedCreatedAt).getTime() > SEVEN_DAYS_MS
+    );
+
+    const fetchSingleTargetPost = () =>
+      supabase
+        .from('posts')
+        .select('*, profiles(*), likes(user_id), comments(id)')
+        .eq('id', pendingPostId!)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+    // Fetch profile, first 5 posts, connection status, and (if >7d old) the target post in parallel
+    const [profileRes, postsRes, connRes, oldTargetRes] = await Promise.all([
       supabase.from('profiles').select('*').eq('id', userId).single(),
       initialQuery.order('created_at', { ascending: false }).limit(PROFILE_POSTS_PAGE_SIZE),
       needsConnCheck
@@ -151,7 +172,8 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
             .eq('user_id', userId)
             .eq('connection_id', currentUserId)
             .maybeSingle()
-        : Promise.resolve({ data: { connection_id: userId } })
+        : Promise.resolve({ data: { connection_id: userId } }),
+      isKnownOlderThanWeek ? fetchSingleTargetPost() : Promise.resolve({ data: null })
     ]);
 
     const { data: pData, error } = profileRes;
@@ -172,12 +194,14 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     let cursorCreatedAt: string | null = rawRows.length > 0 ? rawRows[rawRows.length - 1].created_at : null;
     let hasMorePosts = rawRows.length === PROFILE_POSTS_PAGE_SIZE;
 
-    let finalPosts = rawRows.map((p: any) => ({
+    const mapPostRow = (p: any) => ({
       ...p,
       likes_count: p.likes?.length || 0,
       has_liked: p.likes?.some((l: any) => l.user_id === currentUserId),
       comments_count: p.comments?.length || 0
-    }));
+    });
+
+    let finalPosts = rawRows.map(mapPostRow);
 
     if (needsConnCheck) {
       finalPosts = finalPosts.filter((post: any) => isPostVisibleToUser(post, currentUserId, isConnection));
@@ -191,24 +215,28 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       cursorCreatedAt = nextPage.cursorCreatedAt;
     }
 
-    // If navigating directly to a shared post that is older than the first 5 posts, load down to it in one query
-    const pendingPostId =
-      targetPostId || (typeof window !== 'undefined' ? sessionStorage.getItem('scroll_to_post_id') : null);
-    if (pendingPostId && !finalPosts.some((p: any) => p.id === pendingPostId) && cursorCreatedAt && hasMorePosts) {
+    // If navigating directly to a shared post not in the initial 5 posts:
+    // - If older than 7 days (or beyond bounded 30-row window), pin that single post at the top cleanly
+    // - If within 7 days, load down to its chronological slot (max 30 rows) and scroll to it
+    if (pendingPostId && !finalPosts.some((p: any) => p.id === pendingPostId) && hasMorePosts) {
       try {
-        let resolvedCreatedAt =
-          targetPostCreatedAt ||
-          (typeof window !== 'undefined' ? sessionStorage.getItem('scroll_to_post_created_at') : null);
-        if (!resolvedCreatedAt) {
-          const { data: targetRow } = await supabase
-            .from('posts')
-            .select('created_at')
-            .eq('id', pendingPostId)
-            .maybeSingle();
-          resolvedCreatedAt = targetRow?.created_at || null;
+        let singleTargetRow = oldTargetRes?.data || null;
+
+        if (!resolvedCreatedAt && !singleTargetRow) {
+          const { data: targetMeta } = await fetchSingleTargetPost();
+          if (targetMeta) {
+            singleTargetRow = targetMeta;
+            resolvedCreatedAt = targetMeta.created_at || null;
+          }
         }
 
-        if (resolvedCreatedAt) {
+        const isOlderThanWeek = Boolean(
+          resolvedCreatedAt && Date.now() - new Date(resolvedCreatedAt).getTime() > SEVEN_DAYS_MS
+        );
+
+        let placedInChronology = false;
+
+        if (!isOlderThanWeek && resolvedCreatedAt && cursorCreatedAt) {
           let extraQuery = supabase
             .from('posts')
             .select('*, profiles(*), likes(user_id), comments(id)')
@@ -220,15 +248,10 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
           }
           const { data: extraRows } = await extraQuery
             .order('created_at', { ascending: false })
-            .limit(60);
+            .limit(30);
 
-          if (extraRows && extraRows.length > 0) {
-            let mappedExtra = extraRows.map((p: any) => ({
-              ...p,
-              likes_count: p.likes?.length || 0,
-              has_liked: p.likes?.some((l: any) => l.user_id === currentUserId),
-              comments_count: p.comments?.length || 0
-            }));
+          if (extraRows && extraRows.length > 0 && extraRows.some((p: any) => p.id === pendingPostId)) {
+            let mappedExtra = extraRows.map(mapPostRow);
             if (needsConnCheck) {
               mappedExtra = mappedExtra.filter((post: any) => isPostVisibleToUser(post, currentUserId, isConnection));
             }
@@ -236,10 +259,26 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
             const uniqueExtra = mappedExtra.filter((p: any) => !existingIds.has(p.id));
             finalPosts = [...finalPosts, ...uniqueExtra];
             cursorCreatedAt = extraRows[extraRows.length - 1].created_at;
+            placedInChronology = true;
+          }
+        }
+
+        if (!placedInChronology) {
+          if (!singleTargetRow) {
+            const { data: fetchedRow } = await fetchSingleTargetPost();
+            singleTargetRow = fetchedRow;
+          }
+          if (singleTargetRow) {
+            const mappedTarget = mapPostRow(singleTargetRow);
+            if (!needsConnCheck || isPostVisibleToUser(mappedTarget, currentUserId, isConnection)) {
+              if (!finalPosts.some((p: any) => p.id === mappedTarget.id)) {
+                finalPosts = [mappedTarget, ...finalPosts];
+              }
+            }
           }
         }
       } catch (err) {
-        console.warn('Error loading posts down to target shared post:', err);
+        console.warn('Error loading target shared post:', err);
       }
     }
 
