@@ -15,6 +15,108 @@ firebase.initializeApp({
 
 const messaging = firebase.messaging();
 
+self.addEventListener('install', function() {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', function(event) {
+  event.waitUntil(self.clients.claim());
+});
+
+function savePendingRouteToIdb(routeData) {
+  return new Promise(function(resolve) {
+    try {
+      if (typeof indexedDB === 'undefined') {
+        resolve();
+        return;
+      }
+      const req = indexedDB.open('socium-notif-db', 1);
+      req.onupgradeneeded = function(ev) {
+        const db = ev.target.result;
+        if (!db.objectStoreNames.contains('routes')) {
+          db.createObjectStore('routes');
+        }
+      };
+      req.onsuccess = function(ev) {
+        try {
+          const db = ev.target.result;
+          const tx = db.transaction('routes', 'readwrite');
+          tx.objectStore('routes').put(routeData, 'target-route');
+          tx.oncomplete = function() {
+            try { db.close(); } catch (_) {}
+            resolve();
+          };
+          tx.onerror = function() {
+            try { db.close(); } catch (_) {}
+            resolve();
+          };
+        } catch (_) {
+          resolve();
+        }
+      };
+      req.onerror = function() { resolve(); };
+      setTimeout(resolve, 600);
+    } catch (_) {
+      resolve();
+    }
+  });
+}
+
+function broadcastRouteMessage(msg) {
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('socium-notif-route');
+      ch.postMessage(msg);
+      ch.close();
+    }
+  } catch (_) {}
+}
+
+function persistNotificationRoute(routeData) {
+  const cacheWrite = caches.open('notification-route').then(function(cache) {
+    return cache.put(
+      new Request('/target-route'),
+      new Response(JSON.stringify(routeData), {
+        headers: { 'Content-Type': 'application/json' }
+      })
+    );
+  }).catch(function() {});
+
+  return Promise.all([cacheWrite, savePendingRouteToIdb(routeData)]);
+}
+
+function dispatchToLiveClient(targetClient, msg, fallbackUrl) {
+  try { targetClient.postMessage(msg); } catch (_) {}
+  broadcastRouteMessage(msg);
+
+  const delayedPulses = Promise.all([
+    new Promise(function(resolve) {
+      setTimeout(function() {
+        try { targetClient.postMessage(msg); } catch (_) {}
+        broadcastRouteMessage(msg);
+        resolve();
+      }, 150);
+    }),
+    new Promise(function(resolve) {
+      setTimeout(function() {
+        try { targetClient.postMessage(msg); } catch (_) {}
+        broadcastRouteMessage(msg);
+        resolve();
+      }, 450);
+    })
+  ]);
+
+  const focusPromise = ('focus' in targetClient)
+    ? Promise.resolve(targetClient.focus()).catch(function() {
+        if (fallbackUrl && clients.openWindow) {
+          return clients.openWindow(fallbackUrl);
+        }
+      })
+    : (fallbackUrl && clients.openWindow ? clients.openWindow(fallbackUrl) : Promise.resolve());
+
+  return Promise.all([focusPromise, delayedPulses]);
+}
+
 function getBadgeCount() {
   return new Promise((resolve) => {
     // Try Cache Storage first (instant and reliable in background)
@@ -244,20 +346,18 @@ self.addEventListener('notificationclick', function(event) {
     const callUrl = `/?incoming_call=${encodeURIComponent(callId)}${autoAnswer ? '&auto_answer=1' : ''}`;
     const absoluteCallUrl = new URL(callUrl, self.location.origin).href;
 
+    const callRouteData = {
+      type: 'OPEN_CALL',
+      callId,
+      autoAnswer,
+      url: absoluteCallUrl,
+      timestamp: Date.now()
+    };
+
     event.waitUntil(
       Promise.all([
         closeNotificationsByTag(notifTag),
-        caches.open('notification-route').then(function(cache) {
-          return cache.put(
-            new Request('/target-route'),
-            new Response(JSON.stringify({
-              callId,
-              autoAnswer,
-              url: absoluteCallUrl,
-              timestamp: Date.now()
-            }), { headers: { 'Content-Type': 'application/json' } })
-          );
-        })
+        persistNotificationRoute(callRouteData)
       ]).then(function() {
         return clients.matchAll({ type: 'window', includeUncontrolled: true });
       }).then(function(windowClients) {
@@ -269,11 +369,8 @@ self.addEventListener('notificationclick', function(event) {
           sameOrigin.find(c => c.visibilityState === 'visible') ||
           sameOrigin[0];
 
-        if (targetClient && 'focus' in targetClient) {
-          try {
-            targetClient.postMessage({ type: 'OPEN_CALL', callId, autoAnswer, url: absoluteCallUrl });
-          } catch (_) {}
-          return targetClient.focus();
+        if (targetClient) {
+          return dispatchToLiveClient(targetClient, callRouteData, absoluteCallUrl);
         }
         if (clients.openWindow) {
           return clients.openWindow(absoluteCallUrl);
@@ -353,22 +450,19 @@ self.addEventListener('notificationclick', function(event) {
 
   const absoluteUrl = normalizedUrl.href;
 
+  const routeData = {
+    type: 'OPEN_CHAT',
+    senderId: senderId,
+    groupChatId: groupChatId,
+    chatId: genericChatId,
+    url: absoluteUrl,
+    timestamp: Date.now()
+  };
+
+  broadcastRouteMessage(routeData);
+
   event.waitUntil(
-    caches.open('notification-route').then(function(cache) {
-      const routeData = {
-        senderId: senderId,
-        groupChatId: groupChatId,
-        chatId: genericChatId,
-        url: absoluteUrl,
-        timestamp: Date.now()
-      };
-      return cache.put(
-        new Request('/target-route'),
-        new Response(JSON.stringify(routeData), {
-          headers: { 'Content-Type': 'application/json' }
-        })
-      );
-    }).then(function() {
+    persistNotificationRoute(routeData).then(function() {
       return clients.matchAll({ type: 'window', includeUncontrolled: true });
     }).then(function(windowClients) {
       const sameOrigin = windowClients.filter(function(c) {
@@ -379,19 +473,8 @@ self.addEventListener('notificationclick', function(event) {
         sameOrigin.find(c => c.visibilityState === 'visible') ||
         sameOrigin[0];
 
-      if (targetClient && 'focus' in targetClient) {
-        try {
-          targetClient.postMessage({
-            type: 'OPEN_CHAT',
-            senderId: senderId,
-            groupChatId: groupChatId,
-            chatId: genericChatId,
-            url: absoluteUrl
-          });
-        } catch (e) {
-          console.warn('[firebase-messaging-sw.js] postMessage failed:', e);
-        }
-        return targetClient.focus();
+      if (targetClient) {
+        return dispatchToLiveClient(targetClient, routeData, absoluteUrl);
       }
       if (clients.openWindow) {
         return clients.openWindow(absoluteUrl);

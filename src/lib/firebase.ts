@@ -26,13 +26,32 @@ export const setupForegroundMessageListener = (callback: (payload: any) => void)
   return onMessage(messaging, callback);
 };
 
-const getReadyMessagingRegistration = async (): Promise<ServiceWorkerRegistration | undefined> => {
+let lastSwUpdateCheckAt = 0;
+
+export const ensureServiceWorkerRegistration = async (): Promise<ServiceWorkerRegistration | undefined> => {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return undefined;
   try {
     let reg = await navigator.serviceWorker.getRegistration('/firebase-messaging-sw.js');
     if (!reg) {
-      reg = await navigator.serviceWorker.register('/firebase-messaging-sw.js');
+      reg = await navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' });
     }
+    const now = Date.now();
+    if (now - lastSwUpdateCheckAt > 60_000) {
+      lastSwUpdateCheckAt = now;
+      reg.update().catch(() => {});
+    }
+    return reg;
+  } catch (err) {
+    console.warn("Service worker registration failed:", err);
+    return undefined;
+  }
+};
+
+const getReadyMessagingRegistration = async (): Promise<ServiceWorkerRegistration | undefined> => {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return undefined;
+  try {
+    const reg = await ensureServiceWorkerRegistration();
+    if (!reg) return undefined;
     if (reg.active) return reg;
 
     const readyReg = await Promise.race([

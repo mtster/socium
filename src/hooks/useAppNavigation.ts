@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase';
 import { Profile, Post } from '../types';
 import { useStore } from '../store/useStore';
 import { isPostVisibleToUser } from '../lib/visibility';
+import { ensureServiceWorkerRegistration } from '../lib/firebase';
 
 export function useAppNavigation(session: any, fetchProfileData: (uid: string) => void, registerPush: (uid: string) => void) {
   const { 
@@ -441,6 +442,13 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
   const pendingSwMessageRef = useRef<any>(null);
   const navQueueRef = useRef<Promise<void>>(Promise.resolve());
   const lastNavTargetRef = useRef<{ key: string; at: number } | null>(null);
+  const resumePollTimersRef = useRef<number[]>([]);
+
+  const clearResumePollTimers = () => {
+    if (typeof window === 'undefined') return;
+    resumePollTimersRef.current.forEach((id) => window.clearTimeout(id));
+    resumePollTimersRef.current = [];
+  };
 
   const cleanRouteId = (val: any): string => {
     if (val === null || val === undefined) return '';
@@ -449,9 +457,10 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     return str;
   };
 
-  const enqueueNavigation = (fn: () => Promise<void>) => {
-    navQueueRef.current = navQueueRef.current.then(fn, fn);
-    return navQueueRef.current;
+  const enqueueNavigation = <T,>(fn: () => Promise<T>): Promise<T> => {
+    const next = navQueueRef.current.then(() => fn(), () => fn());
+    navQueueRef.current = next.then(() => undefined, () => undefined);
+    return next;
   };
 
   const buildGroupChatObj = (groupChat: any) => ({
@@ -469,74 +478,195 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     name: senderProfile.full_name || senderProfile.username || 'Chat',
   });
 
+  const readRouteFromIdb = (): Promise<any | null> => {
+    return new Promise((resolve) => {
+      try {
+        if (typeof indexedDB === 'undefined') {
+          resolve(null);
+          return;
+        }
+        const req = indexedDB.open('socium-notif-db', 1);
+        req.onupgradeneeded = (ev: any) => {
+          const db = ev.target.result;
+          if (!db.objectStoreNames.contains('routes')) {
+            db.createObjectStore('routes');
+          }
+        };
+        req.onsuccess = (ev: any) => {
+          try {
+            const db = ev.target.result;
+            const tx = db.transaction('routes', 'readonly');
+            const getReq = tx.objectStore('routes').get('target-route');
+            getReq.onsuccess = () => {
+              const val = getReq.result || null;
+              try { db.close(); } catch (_) {}
+              resolve(val);
+            };
+            getReq.onerror = () => {
+              try { db.close(); } catch (_) {}
+              resolve(null);
+            };
+          } catch (_) {
+            resolve(null);
+          }
+        };
+        req.onerror = () => resolve(null);
+        setTimeout(() => resolve(null), 500);
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  };
+
+  const clearRouteFromIdb = (): Promise<void> => {
+    return new Promise((resolve) => {
+      try {
+        if (typeof indexedDB === 'undefined') {
+          resolve();
+          return;
+        }
+        const req = indexedDB.open('socium-notif-db', 1);
+        req.onupgradeneeded = (ev: any) => {
+          const db = ev.target.result;
+          if (!db.objectStoreNames.contains('routes')) {
+            db.createObjectStore('routes');
+          }
+        };
+        req.onsuccess = (ev: any) => {
+          try {
+            const db = ev.target.result;
+            const tx = db.transaction('routes', 'readwrite');
+            tx.objectStore('routes').delete('target-route');
+            tx.oncomplete = () => {
+              try { db.close(); } catch (_) {}
+              resolve();
+            };
+            tx.onerror = () => {
+              try { db.close(); } catch (_) {}
+              resolve();
+            };
+          } catch (_) {
+            resolve();
+          }
+        };
+        req.onerror = () => resolve();
+        setTimeout(resolve, 400);
+      } catch (_) {
+        resolve();
+      }
+    });
+  };
+
+  const clearAllStoredNotificationRoutes = async () => {
+    const tasks: Promise<any>[] = [clearRouteFromIdb()];
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      tasks.push(
+        caches.open('notification-route').then((c) => c.delete('/target-route')).catch(() => {})
+      );
+    }
+    await Promise.all(tasks);
+  };
+
   const openExactChatById = async (
     rawId: string,
     kindHint: 'group' | 'dm' | 'auto' = 'auto'
-  ): Promise<boolean> => {
+  ): Promise<{ opened: boolean; transientError?: boolean }> => {
     const targetId = cleanRouteId(rawId);
-    if (!targetId) return false;
+    if (!targetId) return { opened: false };
 
     const now = Date.now();
     if (
       lastNavTargetRef.current &&
       lastNavTargetRef.current.key === targetId &&
-      now - lastNavTargetRef.current.at < 1200
+      now - lastNavTargetRef.current.at < 1500
     ) {
-      return true;
+      return { opened: true };
     }
 
     let resolvedChat: any = null;
+    let transientError = false;
 
-    try {
-      if (kindHint === 'group') {
-        const { data: groupChat } = await supabase
-          .from('group_chats')
-          .select('*')
-          .eq('id', targetId)
-          .maybeSingle();
-        if (groupChat) {
-          resolvedChat = buildGroupChatObj(groupChat);
-        } else {
-          const { data: senderProfile } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', targetId)
-            .maybeSingle();
-          if (senderProfile) resolvedChat = buildDmChatObj(senderProfile);
-        }
-      } else if (kindHint === 'dm') {
-        const { data: senderProfile } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('id', targetId)
-          .maybeSingle();
-        if (senderProfile) {
-          resolvedChat = buildDmChatObj(senderProfile);
-        } else {
-          const { data: groupChat } = await supabase
+    // Fast-path: check Zustand cached chats first so iOS wakeups don't block on network
+    const cachedChat = useStore.getState().chats.find((c) => c.id === targetId);
+    if (cachedChat) {
+      if (cachedChat.isGroup) {
+        resolvedChat = {
+          ...cachedChat,
+          id: cachedChat.id,
+          name: cachedChat.name || cachedChat.groupChat?.name || 'Group',
+          username: cachedChat.name || cachedChat.groupChat?.name || 'Group',
+          full_name: cachedChat.name || cachedChat.groupChat?.name || 'Group',
+          avatar_url: cachedChat.avatar_url || cachedChat.groupChat?.avatar_url || null,
+          isGroup: true,
+        };
+      } else if (cachedChat.profile) {
+        resolvedChat = buildDmChatObj(cachedChat.profile);
+      } else {
+        resolvedChat = {
+          ...cachedChat,
+          name: cachedChat.name || 'Chat',
+        };
+      }
+    }
+
+    if (!resolvedChat) {
+      try {
+        if (kindHint === 'group') {
+          const { data: groupChat, error: gcErr } = await supabase
             .from('group_chats')
             .select('*')
             .eq('id', targetId)
             .maybeSingle();
-          if (groupChat) resolvedChat = buildGroupChatObj(groupChat);
+          if (gcErr) transientError = true;
+          if (groupChat) {
+            resolvedChat = buildGroupChatObj(groupChat);
+          } else {
+            const { data: senderProfile, error: profErr } = await supabase
+              .from('profiles')
+              .select('*')
+              .eq('id', targetId)
+              .maybeSingle();
+            if (profErr) transientError = true;
+            if (senderProfile) resolvedChat = buildDmChatObj(senderProfile);
+          }
+        } else if (kindHint === 'dm') {
+          const { data: senderProfile, error: profErr } = await supabase
+            .from('profiles')
+            .select('*')
+            .eq('id', targetId)
+            .maybeSingle();
+          if (profErr) transientError = true;
+          if (senderProfile) {
+            resolvedChat = buildDmChatObj(senderProfile);
+          } else {
+            const { data: groupChat, error: gcErr } = await supabase
+              .from('group_chats')
+              .select('*')
+              .eq('id', targetId)
+              .maybeSingle();
+            if (gcErr) transientError = true;
+            if (groupChat) resolvedChat = buildGroupChatObj(groupChat);
+          }
+        } else {
+          const [gcRes, profRes] = await Promise.all([
+            supabase.from('group_chats').select('*').eq('id', targetId).maybeSingle(),
+            supabase.from('profiles').select('*').eq('id', targetId).maybeSingle(),
+          ]);
+          if (gcRes.error || profRes.error) transientError = true;
+          if (gcRes.data) {
+            resolvedChat = buildGroupChatObj(gcRes.data);
+          } else if (profRes.data) {
+            resolvedChat = buildDmChatObj(profRes.data);
+          }
         }
-      } else {
-        const [{ data: groupChat }, { data: senderProfile }] = await Promise.all([
-          supabase.from('group_chats').select('*').eq('id', targetId).maybeSingle(),
-          supabase.from('profiles').select('*').eq('id', targetId).maybeSingle(),
-        ]);
-        if (groupChat) {
-          resolvedChat = buildGroupChatObj(groupChat);
-        } else if (senderProfile) {
-          resolvedChat = buildDmChatObj(senderProfile);
-        }
+      } catch (err) {
+        transientError = true;
+        console.warn('Error resolving notification chat target:', err);
       }
-    } catch (err) {
-      console.warn('Error resolving notification chat target:', err);
     }
 
     if (!resolvedChat) {
-      return false;
+      return { opened: false, transientError };
     }
 
     lastNavTargetRef.current = { key: targetId, at: Date.now() };
@@ -554,7 +684,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
         window.dispatchEvent(new CustomEvent('refreshActiveChat', { detail: { chatId: resolvedChat.id } }));
       }, 50);
     }
-    return true;
+    return { opened: true };
   };
 
   const resolveNotificationPayload = async (payload: {
@@ -572,7 +702,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     chat_with?: any;
     url?: any;
     activityId?: any;
-  }): Promise<boolean> => {
+  }): Promise<{ handled: boolean; transientError?: boolean }> => {
     let callId = cleanRouteId(payload.callId);
     let autoAnswer = Boolean(payload.autoAnswer);
     let activityId = cleanRouteId(payload.activityId);
@@ -617,7 +747,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
 
     if (callId) {
       window.dispatchEvent(new CustomEvent('openIncomingCall', { detail: { callId, autoAnswer } }));
-      return true;
+      return { handled: true };
     }
 
     if (activityId) {
@@ -627,34 +757,46 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       setTimeout(() => {
         window.dispatchEvent(new CustomEvent('openActivityId', { detail: { activityId } }));
       }, 500);
-      return true;
+      return { handled: true };
     }
 
+    let anyTransient = false;
     if (groupChatId) {
-      const opened = await openExactChatById(groupChatId, 'group');
-      if (opened) return true;
+      const res = await openExactChatById(groupChatId, 'group');
+      if (res.opened) return { handled: true };
+      if (res.transientError) anyTransient = true;
     }
     if (genericChatId) {
-      const opened = await openExactChatById(genericChatId, 'auto');
-      if (opened) return true;
+      const res = await openExactChatById(genericChatId, 'auto');
+      if (res.opened) return { handled: true };
+      if (res.transientError) anyTransient = true;
     }
     if (senderId) {
-      const opened = await openExactChatById(senderId, 'dm');
-      if (opened) return true;
+      const res = await openExactChatById(senderId, 'dm');
+      if (res.opened) return { handled: true };
+      if (res.transientError) anyTransient = true;
     }
 
-    return false;
+    return { handled: false, transientError: anyTransient };
   };
 
-  const processPendingRoutes = () =>
+  const processPendingRoutes = (): Promise<boolean> =>
     enqueueNavigation(async () => {
-      if (typeof window === 'undefined' || !sessionUserIdRef.current) return;
+      if (typeof window === 'undefined' || !sessionUserIdRef.current) return false;
 
-      // 1. Replay any SW message that arrived while session was still hydrating
+      let resolvedAny = false;
+
+      // 1. Replay any SW / BroadcastChannel message that arrived while session was hydrating
       if (pendingSwMessageRef.current) {
         const queuedMsg = pendingSwMessageRef.current;
-        pendingSwMessageRef.current = null;
-        await resolveNotificationPayload(queuedMsg);
+        const res = await resolveNotificationPayload(queuedMsg);
+        if (res.handled) {
+          pendingSwMessageRef.current = null;
+          await clearAllStoredNotificationRoutes();
+          resolvedAny = true;
+        } else if (!res.transientError) {
+          pendingSwMessageRef.current = null;
+        }
       }
 
       // 2. Check current URL query parameters
@@ -691,38 +833,79 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
             urlParams.get('sender_id'),
           url: window.location.href,
         };
-        window.history.replaceState({}, document.title, window.location.pathname);
-        await resolveNotificationPayload(urlPayload);
+        const res = await resolveNotificationPayload(urlPayload);
+        if (res.handled || !res.transientError) {
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+        if (res.handled) {
+          await clearAllStoredNotificationRoutes();
+          resolvedAny = true;
+        }
       }
 
-      // 3. Check durable Cache Storage route saved by Service Worker
+      // 3. Check durable Cache Storage + IndexedDB route saved by Service Worker
+      let storedData: any = null;
       if ('caches' in window) {
         try {
           const cache = await caches.open('notification-route');
           const response = await cache.match('/target-route');
           if (response) {
-            const data = await response.json();
-            await cache.delete('/target-route');
-
-            const isFresh = !data?.timestamp || Date.now() - Number(data.timestamp) < 10 * 60 * 1000;
-            if (isFresh && data) {
-              await resolveNotificationPayload(data);
-            }
+            storedData = await response.json();
           }
         } catch (err) {
-          console.warn('Error checking stored notification route:', err);
+          console.warn('Error checking CacheStorage notification route:', err);
         }
       }
+      if (!storedData) {
+        storedData = await readRouteFromIdb();
+      }
+
+      if (storedData) {
+        const isFresh = !storedData?.timestamp || Date.now() - Number(storedData.timestamp) < 10 * 60 * 1000;
+        if (!isFresh) {
+          await clearAllStoredNotificationRoutes();
+        } else {
+          const res = await resolveNotificationPayload(storedData);
+          if (res.handled || !res.transientError) {
+            await clearAllStoredNotificationRoutes();
+          }
+          if (res.handled) {
+            resolvedAny = true;
+          }
+        }
+      }
+
+      return resolvedAny;
+    }) as Promise<boolean>;
+
+  const scheduleRouteChecksOnWakeup = () => {
+    if (typeof window === 'undefined') return;
+    clearResumePollTimers();
+    processPendingRoutes();
+    // Staged lightweight local checks bridge the iOS WebKit race where the frozen PWA
+    // resumes before the Service Worker finishes writing CacheStorage/IndexedDB.
+    [120, 350, 800, 1500].forEach((delay) => {
+      const timerId = window.setTimeout(async () => {
+        const handled = await processPendingRoutes();
+        if (handled) {
+          clearResumePollTimers();
+        }
+      }, delay);
+      resumePollTimersRef.current.push(timerId);
     });
+  };
 
   useEffect(() => {
+    ensureServiceWorkerRegistration();
+
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        processPendingRoutes();
+        ensureServiceWorkerRegistration();
+        scheduleRouteChecksOnWakeup();
       }
     };
     const handleFocusOrShow = () => {
-      processPendingRoutes();
+      scheduleRouteChecksOnWakeup();
     };
 
     if (typeof document !== 'undefined') {
@@ -733,9 +916,10 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       window.addEventListener('pageshow', handleFocusOrShow);
     }
     if (session?.user?.id) {
-      processPendingRoutes();
+      scheduleRouteChecksOnWakeup();
     }
     return () => {
+      clearResumePollTimers();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibility);
       }
@@ -744,60 +928,87 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
         window.removeEventListener('pageshow', handleFocusOrShow);
       }
     };
-  }, [session?.user?.id]);
+  }, [session?.user?.id, session?.access_token]);
 
   useEffect(() => {
-    if ('serviceWorker' in navigator) {
-      const handleMessage = (event: MessageEvent) => {
-        if (event.data === 'PING_VISIBILITY' && event.ports[0]) {
-          if (document.visibilityState === 'visible') {
-            event.ports[0].postMessage('VISIBLE');
-          }
-          return;
-        }
-        if (event.data && event.data.type === 'OPEN_CHAT') {
-          if (!sessionUserIdRef.current) {
-            pendingSwMessageRef.current = event.data;
-            return;
-          }
-          enqueueNavigation(async () => {
-            if (typeof window !== 'undefined' && 'caches' in window) {
-              await caches.open('notification-route').then(c => c.delete('/target-route')).catch(() => {});
-            }
-            await resolveNotificationPayload(event.data);
-          });
-          return;
-        }
-        if (event.data && event.data.type === 'OPEN_CALL') {
-          if (typeof window !== 'undefined' && 'caches' in window) {
-            caches.open('notification-route').then(c => c.delete('/target-route')).catch(() => {});
-          }
-          if (event.data.callId) {
-            window.dispatchEvent(new CustomEvent('openIncomingCall', {
-              detail: { callId: event.data.callId, autoAnswer: Boolean(event.data.autoAnswer) }
-            }));
-          }
-          return;
-        }
-        if (event.data && event.data.type === 'DECLINE_CALL') {
-          if (event.data.callId) {
-            window.dispatchEvent(new CustomEvent('declineIncomingCall', {
-              detail: { callId: event.data.callId }
-            }));
-          }
-          return;
-        }
-        if (event.data && event.data.type === 'OPEN_REQUESTS') {
-          setActiveTab('profile');
-          setTimeout(() => {
-            window.dispatchEvent(new CustomEvent('openRequestsUI'));
-          }, 100);
-        }
-      };
+    const handleIncomingRouteMessage = (data: any) => {
+      if (!data) return;
 
-      navigator.serviceWorker.addEventListener('message', handleMessage);
-      return () => navigator.serviceWorker.removeEventListener('message', handleMessage);
+      if (data.type === 'OPEN_CHAT') {
+        if (!sessionUserIdRef.current) {
+          pendingSwMessageRef.current = data;
+          return;
+        }
+        enqueueNavigation(async () => {
+          const res = await resolveNotificationPayload(data);
+          if (res.handled || !res.transientError) {
+            await clearAllStoredNotificationRoutes();
+            clearResumePollTimers();
+          }
+        });
+        return;
+      }
+
+      if (data.type === 'OPEN_CALL') {
+        clearAllStoredNotificationRoutes().catch(() => {});
+        clearResumePollTimers();
+        if (data.callId) {
+          window.dispatchEvent(new CustomEvent('openIncomingCall', {
+            detail: { callId: data.callId, autoAnswer: Boolean(data.autoAnswer) }
+          }));
+        }
+        return;
+      }
+
+      if (data.type === 'DECLINE_CALL') {
+        if (data.callId) {
+          window.dispatchEvent(new CustomEvent('declineIncomingCall', {
+            detail: { callId: data.callId }
+          }));
+        }
+        return;
+      }
+
+      if (data.type === 'OPEN_REQUESTS') {
+        setActiveTab('profile');
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('openRequestsUI'));
+        }, 100);
+      }
+    };
+
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data === 'PING_VISIBILITY' && event.ports[0]) {
+        if (document.visibilityState === 'visible') {
+          event.ports[0].postMessage('VISIBLE');
+        }
+        return;
+      }
+      handleIncomingRouteMessage(event.data);
+    };
+
+    let bc: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        bc = new BroadcastChannel('socium-notif-route');
+        bc.onmessage = (event) => {
+          handleIncomingRouteMessage(event.data);
+        };
+      } catch (_) {}
     }
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+
+    return () => {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+      if (bc) {
+        try { bc.close(); } catch (_) {}
+      }
+    };
   }, []);
 
   useEffect(() => {
