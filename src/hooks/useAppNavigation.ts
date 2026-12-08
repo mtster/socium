@@ -1,31 +1,196 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { Profile, Post } from '../types';
 import { useStore } from '../store/useStore';
 import { isPostVisibleToUser } from '../lib/visibility';
 import { ensureServiceWorkerRegistration } from '../lib/firebase';
 
+const cleanRouteId = (val: any): string => {
+  if (val === null || val === undefined) return '';
+  const str = String(val).trim();
+  if (!str || str === 'null' || str === 'undefined' || str === 'false') return '';
+  return str;
+};
+
+interface ParsedLocationRoute {
+  tab: 'feed' | 'create' | 'chat' | 'profile';
+  chatId: string;
+  chatKindHint: 'group' | 'dm' | 'auto';
+  profileUserId: string;
+  feedInbox: boolean;
+  callId: string;
+  autoAnswer: boolean;
+  activityId: string;
+  hasNotificationQuery: boolean;
+}
+
+function parseLocationRoute(): ParsedLocationRoute {
+  if (typeof window === 'undefined') {
+    return {
+      tab: 'feed',
+      chatId: '',
+      chatKindHint: 'auto',
+      profileUserId: '',
+      feedInbox: false,
+      callId: '',
+      autoAnswer: false,
+      activityId: '',
+      hasNotificationQuery: false,
+    };
+  }
+
+  const url = new URL(window.location.href);
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const sp = url.searchParams;
+
+  const callId = cleanRouteId(sp.get('incoming_call'));
+  const autoAnswer = sp.get('auto_answer') === '1';
+  const activityId = cleanRouteId(sp.get('activity_id'));
+
+  let groupChatId = cleanRouteId(
+    sp.get('groupChatId') || sp.get('group_chat_id') || sp.get('groupId') || sp.get('group_id')
+  );
+  let genericChatId = cleanRouteId(sp.get('chatId') || sp.get('chat_id'));
+  let senderId = cleanRouteId(
+    sp.get('chat_with') || sp.get('chatWith') || sp.get('senderId') || sp.get('sender_id')
+  );
+  const queryTab = cleanRouteId(sp.get('tab'));
+
+  const hasNotificationQuery = Boolean(
+    callId || activityId || groupChatId || genericChatId || senderId || queryTab
+  );
+
+  // Path-based route parsing (/chat/:id, /chat, /profile, /user/:id, /create, /feed/inbox)
+  let pathTab: 'feed' | 'create' | 'chat' | 'profile' = 'feed';
+  let pathChatId = '';
+  let pathChatKind: 'group' | 'dm' | 'auto' = 'auto';
+  let profileUserId = '';
+  let feedInbox = false;
+
+  const chatMatch = path.match(/^\/chat\/([^/]+)$/);
+  const userMatch = path.match(/^\/user\/([^/]+)$/);
+
+  if (chatMatch && chatMatch[1]) {
+    pathTab = 'chat';
+    pathChatId = cleanRouteId(decodeURIComponent(chatMatch[1]));
+    const typeHint = cleanRouteId(sp.get('type'));
+    if (typeHint === 'group') pathChatKind = 'group';
+    else if (typeHint === 'dm') pathChatKind = 'dm';
+  } else if (path === '/chat') {
+    pathTab = 'chat';
+  } else if (path === '/profile') {
+    pathTab = 'profile';
+  } else if (path === '/create') {
+    pathTab = 'create';
+  } else if (path === '/feed/inbox') {
+    pathTab = 'feed';
+    feedInbox = true;
+  } else if (userMatch && userMatch[1]) {
+    profileUserId = cleanRouteId(decodeURIComponent(userMatch[1]));
+  }
+
+  let resolvedTab = pathTab;
+  if (queryTab === 'profile' || queryTab === 'chat' || queryTab === 'feed' || queryTab === 'create') {
+    resolvedTab = queryTab;
+  }
+
+  let chatId = '';
+  let chatKindHint: 'group' | 'dm' | 'auto' = 'auto';
+
+  if (groupChatId) {
+    chatId = groupChatId;
+    chatKindHint = 'group';
+    resolvedTab = 'chat';
+  } else if (genericChatId) {
+    chatId = genericChatId;
+    chatKindHint = 'auto';
+    resolvedTab = 'chat';
+  } else if (senderId) {
+    chatId = senderId;
+    chatKindHint = 'dm';
+    resolvedTab = 'chat';
+  } else if (pathChatId) {
+    chatId = pathChatId;
+    chatKindHint = pathChatKind;
+    resolvedTab = 'chat';
+  }
+
+  if (activityId) {
+    resolvedTab = 'feed';
+    feedInbox = true;
+  }
+
+  return {
+    tab: resolvedTab,
+    chatId,
+    chatKindHint,
+    profileUserId,
+    feedInbox,
+    callId,
+    autoAnswer,
+    activityId,
+    hasNotificationQuery,
+  };
+}
+
+function getPathForTab(tab: string): string {
+  switch (tab) {
+    case 'chat':
+      return '/chat';
+    case 'profile':
+      return '/profile';
+    case 'create':
+      return '/create';
+    case 'feed':
+    default:
+      return '/';
+  }
+}
+
 export function useAppNavigation(session: any, fetchProfileData: (uid: string) => void, registerPush: (uid: string) => void) {
-  const { 
+  const {
     floatingAvatar, setFloatingAvatar,
   } = useStore();
 
-  const [activeTab, setActiveTabState] = useState('feed');
-  const previousTabRef = useRef('feed');
-  const activeTabRef = useRef('feed');
+  const initialRouteRef = useRef<ParsedLocationRoute | null>(null);
+  if (initialRouteRef.current === null) {
+    initialRouteRef.current = parseLocationRoute();
+  }
+  const initialTab = initialRouteRef.current.tab;
+
+  const [activeTab, setActiveTabState] = useState<string>(initialTab);
+  const previousTabRef = useRef<string>(initialTab);
+  const activeTabRef = useRef<string>(initialTab);
   const zCounterRef = useRef(1);
   const [tabZIndices, setTabZIndices] = useState<Record<string, number>>({
-    feed: 1,
-    chat: 0,
-    profile: 0,
+    feed: initialTab === 'feed' ? 1 : 0,
+    chat: initialTab === 'chat' ? 1 : 0,
+    profile: initialTab === 'profile' ? 1 : 0,
   });
   const mainRef = useRef<HTMLElement>(null);
 
   if (typeof window !== 'undefined' && !(window as any).currentActiveTab) {
-    (window as any).currentActiveTab = 'feed';
+    (window as any).currentActiveTab = initialTab;
   }
-  
-  const setActiveTab = (tab: string) => {
+
+  const updateBrowserUrl = useCallback((targetPath: string, mode: 'push' | 'replace' = 'replace') => {
+    if (typeof window === 'undefined') return;
+    try {
+      const currentFull = window.location.pathname + window.location.search;
+      if (currentFull === targetPath) return;
+      if (mode === 'push') {
+        window.history.pushState({ sociumPath: targetPath }, '', targetPath);
+      } else {
+        window.history.replaceState({ sociumPath: targetPath }, '', targetPath);
+      }
+    } catch (_) {}
+  }, []);
+
+  const setActiveTab = useCallback((tab: string, opts?: { syncUrl?: boolean; urlMode?: 'push' | 'replace' }) => {
+    const syncUrl = opts?.syncUrl !== false;
+    if (syncUrl && !initialActiveChatRef.current) {
+      updateBrowserUrl(getPathForTab(tab), opts?.urlMode || 'replace');
+    }
     if (tab === activeTabRef.current) return;
     (window as any).currentActiveTab = tab;
     previousTabRef.current = activeTabRef.current;
@@ -35,12 +200,11 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       setTabZIndices(prev => ({ ...prev, [tab]: nextZ }));
     }
     setActiveTabState(tab);
-  };
-  
+  }, [updateBrowserUrl]);
+
   const [viewingProfileId, setViewingProfileId] = useState<string | null>(null);
   const viewingProfileIdRef = useRef<string | null>(null);
-  
-  // Sync state to ref
+
   useEffect(() => {
     viewingProfileIdRef.current = viewingProfileId;
   }, [viewingProfileId]);
@@ -54,13 +218,39 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     isLoadingMore?: boolean;
   } | null>(null);
   const isFetchingMoreOtherRef = useRef(false);
-  const [initialActiveChat, setInitialActiveChat] = useState<Profile | null>(null);
+  const [initialActiveChat, setInitialActiveChatState] = useState<any | null>(null);
+  const initialActiveChatRef = useRef<any | null>(null);
+
+  const setInitialActiveChat = useCallback((chat: any | null) => {
+    initialActiveChatRef.current = chat;
+    setInitialActiveChatState(chat);
+  }, []);
+
+  const syncChatUrl = useCallback((chat: { id: string; isGroup?: boolean } | null, mode: 'push' | 'replace' = 'push') => {
+    if (chat?.id) {
+      const chatUrl = `/chat/${encodeURIComponent(chat.id)}${chat.isGroup ? '?type=group' : ''}`;
+      const alreadyInChatPath = typeof window !== 'undefined' && window.location.pathname.startsWith('/chat/');
+      updateBrowserUrl(chatUrl, alreadyInChatPath ? 'replace' : mode);
+    } else if (activeTabRef.current === 'chat') {
+      updateBrowserUrl('/chat', 'replace');
+    }
+  }, [updateBrowserUrl]);
+
   const [isChatRoomOpen, setIsChatRoomOpen] = useState(false);
   const [isImageViewerOpen, setIsImageViewerOpen] = useState(false);
   const [showNotifPromoPopup, setShowNotifPromoPopup] = useState(false);
   const [hasSeenPromo, setHasSeenPromo] = useState(() => localStorage.getItem('first_time_chat_notif') !== null);
   const [isHeaderHidden, setIsHeaderHidden] = useState(false);
-  const [isFeedInboxOpen, setIsFeedInboxOpen] = useState(false);
+  const [isFeedInboxOpen, setIsFeedInboxOpenState] = useState(false);
+
+  const setIsFeedInboxOpen = useCallback((open: boolean) => {
+    setIsFeedInboxOpenState(open);
+    if (open && activeTabRef.current === 'feed') {
+      updateBrowserUrl('/feed/inbox', 'push');
+    } else if (!open && typeof window !== 'undefined' && window.location.pathname === '/feed/inbox') {
+      updateBrowserUrl('/', 'replace');
+    }
+  }, [updateBrowserUrl]);
 
   const PROFILE_POSTS_PAGE_SIZE = 5;
 
@@ -133,7 +323,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     }
 
     setViewingProfileId(userId);
-    setViewingProfileData(null); // Clear previous data so it goes back to loading state
+    setViewingProfileData(null);
 
     const ADMIN_ID = '0f6e2346-107e-4d8e-8e7c-9ea1e74ecae2';
     const currentUserId = session?.user?.id;
@@ -173,7 +363,6 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
         .eq('user_id', userId)
         .maybeSingle();
 
-    // Fetch profile, first 5 posts, connection status, and (if >7d old) the target post in parallel
     const [profileRes, postsRes, connRes, oldTargetRes] = await Promise.all([
       supabase.from('profiles').select('*').eq('id', userId).single(),
       initialQuery.order('created_at', { ascending: false }).limit(PROFILE_POSTS_PAGE_SIZE),
@@ -191,8 +380,8 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     const { data: pData, error } = profileRes;
     if (error || !pData) {
       console.error('Profile not found:', error);
-      setViewingProfileData({ 
-        profile: { id: userId, username: 'Unknown User', full_name: 'Unknown User', avatar_url: null, updated_at: new Date().toISOString() }, 
+      setViewingProfileData({
+        profile: { id: userId, username: 'Unknown User', full_name: 'Unknown User', avatar_url: null, updated_at: new Date().toISOString() },
         posts: [],
         hasMorePosts: false,
         cursorCreatedAt: null,
@@ -219,7 +408,6 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       finalPosts = finalPosts.filter((post: any) => isPostVisibleToUser(post, currentUserId, isConnection));
     }
 
-    // If all 5 initial posts were filtered out by visibility rules and more exist, pull the next page
     if (finalPosts.length === 0 && hasMorePosts && cursorCreatedAt) {
       const nextPage = await fetchFilteredProfilePostsPage(userId, currentUserId, isConnection, cursorCreatedAt);
       finalPosts = nextPage.posts;
@@ -227,9 +415,6 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       cursorCreatedAt = nextPage.cursorCreatedAt;
     }
 
-    // If navigating directly to a shared post not in the initial 5 posts:
-    // - If older than 7 days (or beyond bounded 30-row window), pin that single post at the top cleanly
-    // - If within 7 days, load down to its chronological slot (max 30 rows) and scroll to it
     if (pendingPostId && !finalPosts.some((p: any) => p.id === pendingPostId) && hasMorePosts) {
       try {
         let singleTargetRow = oldTargetRes?.data || null;
@@ -347,21 +532,23 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       if (!targetProfile?.id) return;
       const targetChatId = targetProfile.id;
       const alreadyOpen = (window as any).currentChatUserId === targetChatId;
-      setFloatingAvatar(null);
-      setIsFeedInboxOpen(false);
-      setInitialActiveChat({
+      const chatObj = {
         ...targetProfile,
         name: targetProfile.name || targetProfile.full_name || targetProfile.username || 'Chat',
-      });
+      };
+      setFloatingAvatar(null);
+      setIsFeedInboxOpenState(false);
+      setInitialActiveChat(chatObj);
       setViewingProfileId(null);
-      setActiveTab('chat');
+      setActiveTab('chat', { syncUrl: false });
+      syncChatUrl(chatObj, 'push');
       if (alreadyOpen) {
         setTimeout(() => {
           window.dispatchEvent(new CustomEvent('refreshActiveChat', { detail: { chatId: targetChatId } }));
         }, 50);
       }
     };
-    
+
     const handleOpenProfile = (e: any) => {
       const targetUserId = e.detail?.userId;
       const forcePopup = e.detail?.forcePopup || false;
@@ -372,7 +559,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       }
       handleUserClick(targetUserId, forcePopup, postId, createdAt);
     };
-    
+
     const handleOpenOwnProfileAndScroll = (e: any) => {
       const postId = e.detail?.postId;
       const createdAt = e.detail?.createdAt;
@@ -389,25 +576,26 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       setViewingProfileId(null);
       setActiveTab('profile');
     };
-    
+
     const handleViewerState = (e: any) => {
       setIsImageViewerOpen(e.detail.isOpen);
     };
-    
+
     const handleResetTab = (e: any) => {
       if (viewingProfileIdRef.current !== null) {
         setViewingProfileId(null);
-        return; // Just close the popup, do not scroll
+        return;
       }
-      
+
       const tabId = e.detail?.tabId;
       const scrollable =
         (tabId ? mainRef.current?.querySelector(`[data-tab="${tabId}"]`) : null) ||
         mainRef.current?.querySelector('.overflow-y-auto');
-      
+
       if (tabId === 'chat') {
-        if (initialActiveChat) {
+        if (initialActiveChatRef.current) {
           setInitialActiveChat(null);
+          syncChatUrl(null);
         } else {
           scrollable?.scrollTo({ top: 0, behavior: 'smooth' });
         }
@@ -415,7 +603,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
         scrollable?.scrollTo({ top: 0, behavior: 'smooth' });
       }
     };
-    
+
     const handleSetHeaderHidden = (e: any) => {
       setIsHeaderHidden(!!e.detail);
     };
@@ -435,26 +623,19 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       window.removeEventListener('resetTab', handleResetTab);
       window.removeEventListener('set-header-hidden', handleSetHeaderHidden);
     };
-  }, [session, initialActiveChat]);
+  }, [session, setActiveTab, setFloatingAvatar, setInitialActiveChat, syncChatUrl]);
 
   const sessionUserIdRef = useRef<string | undefined>(session?.user?.id);
   sessionUserIdRef.current = session?.user?.id;
   const pendingSwMessageRef = useRef<any>(null);
   const navQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const lastNavTargetRef = useRef<{ key: string; at: number } | null>(null);
+  const lastNavTargetRef = useRef<{ key: string; at: number; eventTs?: number } | null>(null);
   const resumePollTimersRef = useRef<number[]>([]);
 
   const clearResumePollTimers = () => {
     if (typeof window === 'undefined') return;
     resumePollTimersRef.current.forEach((id) => window.clearTimeout(id));
     resumePollTimersRef.current = [];
-  };
-
-  const cleanRouteId = (val: any): string => {
-    if (val === null || val === undefined) return '';
-    const str = String(val).trim();
-    if (!str || str === 'null' || str === 'undefined' || str === 'false') return '';
-    return str;
   };
 
   const enqueueNavigation = <T,>(fn: () => Promise<T>): Promise<T> => {
@@ -567,26 +748,106 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     await Promise.all(tasks);
   };
 
+  const applyResolvedChatNavigation = (resolvedChat: any, historyMode: 'push' | 'replace' = 'push') => {
+    const alreadyOpen = (window as any).currentChatUserId === resolvedChat.id;
+
+    setFloatingAvatar(null);
+    setIsFeedInboxOpenState(false);
+    setShowNotifPromoPopup(false);
+    setViewingProfileId(null);
+    setInitialActiveChat(resolvedChat);
+    setActiveTab('chat', { syncUrl: false });
+    syncChatUrl(resolvedChat, historyMode);
+
+    if (alreadyOpen) {
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('refreshActiveChat', { detail: { chatId: resolvedChat.id } }));
+      }, 50);
+    }
+  };
+
+  const fetchChatRecordFromSupabase = async (
+    targetId: string,
+    kindHint: 'group' | 'dm' | 'auto'
+  ): Promise<{ chat: any | null; retryable: boolean }> => {
+    let retryable = false;
+    try {
+      if (kindHint === 'group') {
+        const { data: groupChat, error: gcErr } = await supabase
+          .from('group_chats')
+          .select('*')
+          .eq('id', targetId)
+          .maybeSingle();
+        if (gcErr) retryable = true;
+        if (groupChat) return { chat: buildGroupChatObj(groupChat), retryable };
+
+        const { data: senderProfile, error: profErr } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', targetId)
+          .maybeSingle();
+        if (profErr) retryable = true;
+        if (senderProfile) return { chat: buildDmChatObj(senderProfile), retryable };
+      } else if (kindHint === 'dm') {
+        const { data: senderProfile, error: profErr } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', targetId)
+          .maybeSingle();
+        if (profErr) retryable = true;
+        if (senderProfile) return { chat: buildDmChatObj(senderProfile), retryable };
+
+        const { data: groupChat, error: gcErr } = await supabase
+          .from('group_chats')
+          .select('*')
+          .eq('id', targetId)
+          .maybeSingle();
+        if (gcErr) retryable = true;
+        if (groupChat) return { chat: buildGroupChatObj(groupChat), retryable };
+      } else {
+        const [gcRes, profRes] = await Promise.all([
+          supabase.from('group_chats').select('*').eq('id', targetId).maybeSingle(),
+          supabase.from('profiles').select('*').eq('id', targetId).maybeSingle(),
+        ]);
+        if (gcRes.error || profRes.error) retryable = true;
+        if (gcRes.data) return { chat: buildGroupChatObj(gcRes.data), retryable };
+        if (profRes.data) return { chat: buildDmChatObj(profRes.data), retryable };
+      }
+
+      // On iOS resume, an expired Supabase JWT can return { data: null, error: null } under RLS
+      // before autoRefreshToken completes — treat null as retryable if offline or session refreshed.
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        retryable = true;
+      }
+    } catch (err) {
+      retryable = true;
+      console.warn('Error resolving notification chat target:', err);
+    }
+    return { chat: null, retryable };
+  };
+
   const openExactChatById = async (
     rawId: string,
-    kindHint: 'group' | 'dm' | 'auto' = 'auto'
+    kindHint: 'group' | 'dm' | 'auto' = 'auto',
+    opts?: { titleHint?: string; eventTimestamp?: number; historyMode?: 'push' | 'replace' }
   ): Promise<{ opened: boolean; transientError?: boolean }> => {
     const targetId = cleanRouteId(rawId);
     if (!targetId) return { opened: false };
 
     const now = Date.now();
-    if (
+    const isSameRecentTarget =
       lastNavTargetRef.current &&
       lastNavTargetRef.current.key === targetId &&
-      now - lastNavTargetRef.current.at < 1500
-    ) {
+      now - lastNavTargetRef.current.at < 1500 &&
+      (!opts?.eventTimestamp || lastNavTargetRef.current.eventTs === opts.eventTimestamp);
+
+    if (isSameRecentTarget && initialActiveChatRef.current?.id === targetId && activeTabRef.current === 'chat') {
       return { opened: true };
     }
 
     let resolvedChat: any = null;
-    let transientError = false;
 
-    // Fast-path: check Zustand cached chats first so iOS wakeups don't block on network
+    // 1. Fast-path: check Zustand cached chats first so iOS wakeups open with 0ms delay
     const cachedChat = useStore.getState().chats.find((c) => c.id === targetId);
     if (cachedChat) {
       if (cachedChat.isGroup) {
@@ -609,85 +870,49 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       }
     }
 
-    if (!resolvedChat) {
-      try {
-        if (kindHint === 'group') {
-          const { data: groupChat, error: gcErr } = await supabase
-            .from('group_chats')
-            .select('*')
-            .eq('id', targetId)
-            .maybeSingle();
-          if (gcErr) transientError = true;
-          if (groupChat) {
-            resolvedChat = buildGroupChatObj(groupChat);
-          } else {
-            const { data: senderProfile, error: profErr } = await supabase
-              .from('profiles')
-              .select('*')
-              .eq('id', targetId)
-              .maybeSingle();
-            if (profErr) transientError = true;
-            if (senderProfile) resolvedChat = buildDmChatObj(senderProfile);
-          }
-        } else if (kindHint === 'dm') {
-          const { data: senderProfile, error: profErr } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', targetId)
-            .maybeSingle();
-          if (profErr) transientError = true;
-          if (senderProfile) {
-            resolvedChat = buildDmChatObj(senderProfile);
-          } else {
-            const { data: groupChat, error: gcErr } = await supabase
-              .from('group_chats')
-              .select('*')
-              .eq('id', targetId)
-              .maybeSingle();
-            if (gcErr) transientError = true;
-            if (groupChat) resolvedChat = buildGroupChatObj(groupChat);
-          }
-        } else {
-          const [gcRes, profRes] = await Promise.all([
-            supabase.from('group_chats').select('*').eq('id', targetId).maybeSingle(),
-            supabase.from('profiles').select('*').eq('id', targetId).maybeSingle(),
-          ]);
-          if (gcRes.error || profRes.error) transientError = true;
-          if (gcRes.data) {
-            resolvedChat = buildGroupChatObj(gcRes.data);
-          } else if (profRes.data) {
-            resolvedChat = buildDmChatObj(profRes.data);
-          }
+    if (resolvedChat) {
+      lastNavTargetRef.current = { key: targetId, at: Date.now(), eventTs: opts?.eventTimestamp };
+      applyResolvedChatNavigation(resolvedChat, opts?.historyMode || 'push');
+      return { opened: true };
+    }
+
+    // 2. Optimistic zero-delay open when chat type ('dm' or 'group') is known from notification/URL:
+    // prevents iOS wake-up socket delays from ever blocking navigation into the exact chatroom!
+    if (kindHint === 'dm' || kindHint === 'group') {
+      const optimisticChat = {
+        id: targetId,
+        name: cleanRouteId(opts?.titleHint) || (kindHint === 'group' ? 'Group' : 'Chat'),
+        username: cleanRouteId(opts?.titleHint) || (kindHint === 'group' ? 'Group' : 'Chat'),
+        full_name: cleanRouteId(opts?.titleHint) || (kindHint === 'group' ? 'Group' : 'Chat'),
+        avatar_url: null,
+        isGroup: kindHint === 'group',
+      };
+      lastNavTargetRef.current = { key: targetId, at: Date.now(), eventTs: opts?.eventTimestamp };
+      applyResolvedChatNavigation(optimisticChat, opts?.historyMode || 'push');
+
+      // Hydrate full profile/group details silently in background
+      fetchChatRecordFromSupabase(targetId, kindHint).then(({ chat: hydrated }) => {
+        if (hydrated && initialActiveChatRef.current?.id === targetId) {
+          setInitialActiveChat(hydrated);
         }
-      } catch (err) {
-        transientError = true;
-        console.warn('Error resolving notification chat target:', err);
-      }
+      });
+
+      return { opened: true };
     }
 
-    if (!resolvedChat) {
-      return { opened: false, transientError };
+    // 3. Unknown kindHint ('auto'): query Supabase to determine DM vs Group
+    const { chat, retryable } = await fetchChatRecordFromSupabase(targetId, 'auto');
+    if (!chat) {
+      return { opened: false, transientError: retryable };
     }
 
-    lastNavTargetRef.current = { key: targetId, at: Date.now() };
-    const alreadyOpen = (window as any).currentChatUserId === resolvedChat.id;
-
-    setFloatingAvatar(null);
-    setIsFeedInboxOpen(false);
-    setShowNotifPromoPopup(false);
-    setViewingProfileId(null);
-    setInitialActiveChat(resolvedChat);
-    setActiveTab('chat');
-
-    if (alreadyOpen) {
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('refreshActiveChat', { detail: { chatId: resolvedChat.id } }));
-      }, 50);
-    }
+    lastNavTargetRef.current = { key: targetId, at: Date.now(), eventTs: opts?.eventTimestamp };
+    applyResolvedChatNavigation(chat, opts?.historyMode || 'push');
     return { opened: true };
   };
 
   const resolveNotificationPayload = async (payload: {
+    type?: any;
     callId?: any;
     autoAnswer?: boolean;
     senderId?: any;
@@ -702,10 +927,16 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     chat_with?: any;
     url?: any;
     activityId?: any;
-  }): Promise<{ handled: boolean; transientError?: boolean }> => {
+    activity_id?: any;
+    tab?: any;
+    requesterId?: any;
+    titleHint?: any;
+    title?: any;
+    timestamp?: any;
+  }, historyMode: 'push' | 'replace' = 'push'): Promise<{ handled: boolean; transientError?: boolean }> => {
     let callId = cleanRouteId(payload.callId);
     let autoAnswer = Boolean(payload.autoAnswer);
-    let activityId = cleanRouteId(payload.activityId);
+    let activityId = cleanRouteId(payload.activityId || payload.activity_id);
     let groupChatId = cleanRouteId(
       payload.groupChatId || payload.group_chat_id || payload.groupId || payload.group_id
     );
@@ -713,13 +944,26 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     let senderId = cleanRouteId(
       payload.senderId || payload.sender_id || payload.chatWith || payload.chat_with
     );
+    let tab = cleanRouteId(payload.tab);
+    let requesterId = cleanRouteId(payload.requesterId);
+    const titleHint = cleanRouteId(payload.titleHint || payload.title);
+    const eventTimestamp = payload.timestamp ? Number(payload.timestamp) : undefined;
 
     if (payload.url) {
       try {
         const parsed = new URL(String(payload.url), window.location.origin);
+        const pathMatch = parsed.pathname.match(/^\/chat\/([^/?#]+)$/);
+        if (pathMatch && pathMatch[1]) {
+          const pathId = cleanRouteId(decodeURIComponent(pathMatch[1]));
+          const pType = cleanRouteId(parsed.searchParams.get('type'));
+          if (pType === 'group' && !groupChatId) groupChatId = pathId;
+          else if (pType === 'dm' && !senderId) senderId = pathId;
+          else if (!genericChatId && !groupChatId && !senderId) genericChatId = pathId;
+        }
         if (!callId) callId = cleanRouteId(parsed.searchParams.get('incoming_call'));
         if (!autoAnswer) autoAnswer = parsed.searchParams.get('auto_answer') === '1';
         if (!activityId) activityId = cleanRouteId(parsed.searchParams.get('activity_id'));
+        if (!tab) tab = cleanRouteId(parsed.searchParams.get('tab'));
         if (!groupChatId) {
           groupChatId = cleanRouteId(
             parsed.searchParams.get('groupChatId') ||
@@ -752,32 +996,43 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
 
     if (activityId) {
       setViewingProfileId(null);
-      setActiveTab('feed');
+      setActiveTab('feed', { syncUrl: false });
       setIsFeedInboxOpen(true);
       setTimeout(() => {
         window.dispatchEvent(new CustomEvent('openActivityId', { detail: { activityId } }));
-      }, 500);
+      }, 400);
       return { handled: true };
     }
 
-    let anyTransient = false;
     if (groupChatId) {
-      const res = await openExactChatById(groupChatId, 'group');
+      const res = await openExactChatById(groupChatId, 'group', { titleHint, eventTimestamp, historyMode });
       if (res.opened) return { handled: true };
-      if (res.transientError) anyTransient = true;
+      if (res.transientError) return { handled: false, transientError: true };
     }
     if (genericChatId) {
-      const res = await openExactChatById(genericChatId, 'auto');
+      const res = await openExactChatById(genericChatId, 'auto', { titleHint, eventTimestamp, historyMode });
       if (res.opened) return { handled: true };
-      if (res.transientError) anyTransient = true;
+      if (res.transientError) return { handled: false, transientError: true };
     }
     if (senderId) {
-      const res = await openExactChatById(senderId, 'dm');
+      const res = await openExactChatById(senderId, 'dm', { titleHint, eventTimestamp, historyMode });
       if (res.opened) return { handled: true };
-      if (res.transientError) anyTransient = true;
+      if (res.transientError) return { handled: false, transientError: true };
     }
 
-    return { handled: false, transientError: anyTransient };
+    if (payload.type === 'OPEN_REQUESTS' || tab === 'profile' || requesterId) {
+      setInitialActiveChat(null);
+      setViewingProfileId(null);
+      setActiveTab('profile');
+      if (payload.type === 'OPEN_REQUESTS' || requesterId) {
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('openRequestsUI'));
+        }, 120);
+      }
+      return { handled: true };
+    }
+
+    return { handled: false, transientError: false };
   };
 
   const processPendingRoutes = (): Promise<boolean> =>
@@ -789,7 +1044,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       // 1. Replay any SW / BroadcastChannel message that arrived while session was hydrating
       if (pendingSwMessageRef.current) {
         const queuedMsg = pendingSwMessageRef.current;
-        const res = await resolveNotificationPayload(queuedMsg);
+        const res = await resolveNotificationPayload(queuedMsg, 'push');
         if (res.handled) {
           pendingSwMessageRef.current = null;
           await clearAllStoredNotificationRoutes();
@@ -799,48 +1054,36 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
         }
       }
 
-      // 2. Check current URL query parameters
-      const urlParams = new URLSearchParams(window.location.search);
-      const hasUrlRouteParam =
-        urlParams.has('incoming_call') ||
-        urlParams.has('activity_id') ||
-        urlParams.has('chat_with') ||
-        urlParams.has('chatWith') ||
-        urlParams.has('chatId') ||
-        urlParams.has('chat_id') ||
-        urlParams.has('groupChatId') ||
-        urlParams.has('group_chat_id') ||
-        urlParams.has('groupId') ||
-        urlParams.has('group_id') ||
-        urlParams.has('senderId') ||
-        urlParams.has('sender_id');
-
-      if (hasUrlRouteParam) {
-        const urlPayload = {
-          callId: urlParams.get('incoming_call'),
-          autoAnswer: urlParams.get('auto_answer') === '1',
-          activityId: urlParams.get('activity_id'),
-          groupChatId:
-            urlParams.get('groupChatId') ||
-            urlParams.get('group_chat_id') ||
-            urlParams.get('groupId') ||
-            urlParams.get('group_id'),
-          chatId: urlParams.get('chatId') || urlParams.get('chat_id'),
-          senderId:
-            urlParams.get('chat_with') ||
-            urlParams.get('chatWith') ||
-            urlParams.get('senderId') ||
-            urlParams.get('sender_id'),
+      // 2. Check current URL (both /chat/:id path routes and ?chat_with= / ?chatId= / ?incoming_call= query routes)
+      const currentRoute = parseLocationRoute();
+      if (
+        currentRoute.callId ||
+        currentRoute.activityId ||
+        currentRoute.chatId ||
+        currentRoute.hasNotificationQuery
+      ) {
+        const res = await resolveNotificationPayload({
+          callId: currentRoute.callId,
+          autoAnswer: currentRoute.autoAnswer,
+          activityId: currentRoute.activityId,
+          chatId: currentRoute.chatKindHint === 'auto' ? currentRoute.chatId : undefined,
+          groupChatId: currentRoute.chatKindHint === 'group' ? currentRoute.chatId : undefined,
+          senderId: currentRoute.chatKindHint === 'dm' ? currentRoute.chatId : undefined,
+          tab: currentRoute.tab,
           url: window.location.href,
-        };
-        const res = await resolveNotificationPayload(urlPayload);
-        if (res.handled || !res.transientError) {
-          window.history.replaceState({}, document.title, window.location.pathname);
-        }
+        }, 'replace');
+
         if (res.handled) {
+          if (currentRoute.callId || currentRoute.activityId) {
+            // Strip transient trigger query params while keeping / or /feed/inbox clean
+            updateBrowserUrl(currentRoute.activityId ? '/feed/inbox' : '/', 'replace');
+          }
           await clearAllStoredNotificationRoutes();
           resolvedAny = true;
         }
+      } else if (currentRoute.profileUserId) {
+        handleUserClick(currentRoute.profileUserId, true);
+        resolvedAny = true;
       }
 
       // 3. Check durable Cache Storage + IndexedDB route saved by Service Worker
@@ -865,12 +1108,12 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
         if (!isFresh) {
           await clearAllStoredNotificationRoutes();
         } else {
-          const res = await resolveNotificationPayload(storedData);
-          if (res.handled || !res.transientError) {
-            await clearAllStoredNotificationRoutes();
-          }
+          const res = await resolveNotificationPayload(storedData, 'push');
           if (res.handled) {
+            await clearAllStoredNotificationRoutes();
             resolvedAny = true;
+          } else if (!res.transientError && !storedData?.chatId && !storedData?.groupChatId && !storedData?.senderId) {
+            await clearAllStoredNotificationRoutes();
           }
         }
       }
@@ -882,9 +1125,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     if (typeof window === 'undefined') return;
     clearResumePollTimers();
     processPendingRoutes();
-    // Staged lightweight local checks bridge the iOS WebKit race where the frozen PWA
-    // resumes before the Service Worker finishes writing CacheStorage/IndexedDB.
-    [120, 350, 800, 1500].forEach((delay) => {
+    [120, 350, 800, 1600, 3000].forEach((delay) => {
       const timerId = window.setTimeout(async () => {
         const handled = await processPendingRoutes();
         if (handled) {
@@ -894,6 +1135,38 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       resumePollTimersRef.current.push(timerId);
     });
   };
+
+  // Sync browser back/forward (popstate) with React SPA state
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const route = parseLocationRoute();
+      if (route.profileUserId) {
+        if (sessionUserIdRef.current) {
+          handleUserClick(route.profileUserId, true);
+        }
+        return;
+      }
+
+      setViewingProfileId(null);
+
+      if (route.chatId) {
+        if (sessionUserIdRef.current) {
+          enqueueNavigation(() =>
+            openExactChatById(route.chatId, route.chatKindHint, { historyMode: 'replace' })
+          );
+        }
+        return;
+      }
+
+      setInitialActiveChat(null);
+      setIsFeedInboxOpenState(route.feedInbox);
+      setActiveTab(route.tab, { syncUrl: false });
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [setActiveTab, setInitialActiveChat]);
 
   useEffect(() => {
     ensureServiceWorkerRegistration();
@@ -907,6 +1180,9 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     const handleFocusOrShow = () => {
       scheduleRouteChecksOnWakeup();
     };
+    const handleOnline = () => {
+      scheduleRouteChecksOnWakeup();
+    };
 
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibility);
@@ -914,6 +1190,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     if (typeof window !== 'undefined') {
       window.addEventListener('focus', handleFocusOrShow);
       window.addEventListener('pageshow', handleFocusOrShow);
+      window.addEventListener('online', handleOnline);
     }
     if (session?.user?.id) {
       scheduleRouteChecksOnWakeup();
@@ -926,6 +1203,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       if (typeof window !== 'undefined') {
         window.removeEventListener('focus', handleFocusOrShow);
         window.removeEventListener('pageshow', handleFocusOrShow);
+        window.removeEventListener('online', handleOnline);
       }
     };
   }, [session?.user?.id, session?.access_token]);
@@ -934,14 +1212,14 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     const handleIncomingRouteMessage = (data: any) => {
       if (!data) return;
 
-      if (data.type === 'OPEN_CHAT') {
+      if (data.type === 'OPEN_CHAT' || data.type === 'OPEN_ACTIVITY') {
         if (!sessionUserIdRef.current) {
           pendingSwMessageRef.current = data;
           return;
         }
         enqueueNavigation(async () => {
-          const res = await resolveNotificationPayload(data);
-          if (res.handled || !res.transientError) {
+          const res = await resolveNotificationPayload(data, 'push');
+          if (res.handled) {
             await clearAllStoredNotificationRoutes();
             clearResumePollTimers();
           }
@@ -970,10 +1248,14 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       }
 
       if (data.type === 'OPEN_REQUESTS') {
+        clearAllStoredNotificationRoutes().catch(() => {});
+        clearResumePollTimers();
+        setInitialActiveChat(null);
+        setViewingProfileId(null);
         setActiveTab('profile');
         setTimeout(() => {
           window.dispatchEvent(new CustomEvent('openRequestsUI'));
-        }, 100);
+        }, 120);
       }
     };
 
@@ -984,6 +1266,15 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
         }
         return;
       }
+
+      // Immediately ACK MessageChannel synchronously BEFORE async navigation so the SW
+      // knows the live PWA client is awake and will handle routing in-place without reloading.
+      if (event.ports && event.ports[0] && event.data && typeof event.data === 'object' && event.data.type) {
+        try {
+          event.ports[0].postMessage({ ack: true });
+        } catch (_) {}
+      }
+
       handleIncomingRouteMessage(event.data);
     };
 
@@ -1009,7 +1300,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
         try { bc.close(); } catch (_) {}
       }
     };
-  }, []);
+  }, [setActiveTab, setInitialActiveChat]);
 
   useEffect(() => {
     if (activeTab === 'chat' && !hasSeenPromo && session?.user) {
@@ -1032,6 +1323,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     setViewingProfileData,
     initialActiveChat,
     setInitialActiveChat,
+    syncChatUrl,
     isChatRoomOpen,
     setIsChatRoomOpen,
     isImageViewerOpen,

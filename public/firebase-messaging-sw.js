@@ -1,8 +1,10 @@
 importScripts('https://www.gstatic.com/firebasejs/10.9.0/firebase-app-compat.js');
 importScripts('https://www.gstatic.com/firebasejs/10.9.0/firebase-auth-compat.js');
 importScripts('https://www.gstatic.com/firebasejs/10.9.0/firebase-database-compat.js');
-importScripts('https://www.gstatic.com/firebasejs/10.9.0/firebase-messaging-compat.js');
 
+// Initialize Firebase App & RTDB only (DO NOT initialize firebase.messaging() in the SW,
+// because firebase-messaging-compat registers its own competing push/notificationclick listeners
+// that race with our handler and break iOS/PWA navigation via duplicate openWindow/focus calls).
 firebase.initializeApp({
   apiKey: "AIzaSyDZMeRiZVKqvziAjAaZSsn7QpQ4xGG0QKs",
   authDomain: "socium-b881e.firebaseapp.com",
@@ -13,8 +15,6 @@ firebase.initializeApp({
   appId: "1:43198571088:web:97d0170b52ea90af146755"
 });
 
-const messaging = firebase.messaging();
-
 self.addEventListener('install', function() {
   self.skipWaiting();
 });
@@ -22,6 +22,13 @@ self.addEventListener('install', function() {
 self.addEventListener('activate', function(event) {
   event.waitUntil(self.clients.claim());
 });
+
+function cleanRouteId(val) {
+  if (val === null || val === undefined) return '';
+  const str = String(val).trim();
+  if (!str || str === 'null' || str === 'undefined' || str === 'false') return '';
+  return str;
+}
 
 function savePendingRouteToIdb(routeData) {
   return new Promise(function(resolve) {
@@ -85,302 +92,113 @@ function persistNotificationRoute(routeData) {
   return Promise.all([cacheWrite, savePendingRouteToIdb(routeData)]);
 }
 
-function dispatchToLiveClient(targetClient, msg, fallbackUrl) {
-  try { targetClient.postMessage(msg); } catch (_) {}
-  broadcastRouteMessage(msg);
+function sendMessageWithAck(targetClient, msg, timeoutMs) {
+  return new Promise(function(resolve) {
+    let settled = false;
+    function done(acked) {
+      if (settled) return;
+      settled = true;
+      resolve(acked);
+    }
 
-  const delayedPulses = Promise.all([
-    new Promise(function(resolve) {
-      setTimeout(function() {
-        try { targetClient.postMessage(msg); } catch (_) {}
-        broadcastRouteMessage(msg);
-        resolve();
-      }, 150);
-    }),
-    new Promise(function(resolve) {
-      setTimeout(function() {
-        try { targetClient.postMessage(msg); } catch (_) {}
-        broadcastRouteMessage(msg);
-        resolve();
-      }, 450);
-    })
-  ]);
-
-  const focusPromise = ('focus' in targetClient)
-    ? Promise.resolve(targetClient.focus()).catch(function() {
-        if (fallbackUrl && clients.openWindow) {
-          return clients.openWindow(fallbackUrl);
-        }
-      })
-    : (fallbackUrl && clients.openWindow ? clients.openWindow(fallbackUrl) : Promise.resolve());
-
-  return Promise.all([focusPromise, delayedPulses]);
-}
-
-function getBadgeCount() {
-  return new Promise((resolve) => {
-    // Try Cache Storage first (instant and reliable in background)
-    caches.open('user-meta')
-      .then(cache => cache.match('/uid'))
-      .then(response => {
-        if (response) {
-          return response.text();
-        }
-        return null;
-      })
-      .then((cacheUid) => {
-        if (cacheUid) {
-          return cacheUid;
-        }
-        // Fallback to Auth
-        return new Promise((innerResolve) => {
-          const unsubscribe = firebase.auth().onAuthStateChanged(function(user) {
-            if (user) {
-              innerResolve(user.uid);
-            } else {
-              innerResolve(null);
-            }
-            unsubscribe();
-          });
-          setTimeout(() => innerResolve(null), 1000);
-        });
-      })
-      .then((uid) => {
-        if (uid) {
-          const fetchPromise = firebase.database().ref('/unseen_chat_count/' + uid).once('value')
-            .then((snapshot) => snapshot.val() || 0);
-          
-          const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 2000));
-          
-          Promise.race([fetchPromise, timeoutPromise])
-            .then((count) => {
-              try { firebase.database().goOffline(); } catch (e) {}
-              resolve(count);
-            })
-            .catch((err) => {
-              try { firebase.database().goOffline(); } catch (e) {}
-              console.error('[firebase-messaging-sw.js] Failed to fetch unseen count in time:', err);
-              resolve(null);
-            });
+    try {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = function(ev) {
+        if (ev && ev.data && ev.data.ack) {
+          done(true);
         } else {
-          resolve(null);
+          done(true);
         }
-      })
-      .catch((err) => {
-        console.error('Cache or direct read failed:', err);
-        resolve(null);
-      });
+      };
+      targetClient.postMessage(msg, [channel.port2]);
+    } catch (_) {
+      try { targetClient.postMessage(msg); } catch (__) {}
+    }
+
+    broadcastRouteMessage(msg);
+    setTimeout(function() { done(false); }, timeoutMs || 350);
   });
 }
 
-// Intercept all raw push events (including FCM group chat multicasts) to ensure
-// the application badge count is always updated dynamically in the background.
-self.addEventListener('push', function(event) {
-  let payloadBadge = null;
-  let isIncomingCall = false;
-  try {
-    const raw = event.data ? event.data.json() : null;
-    if (raw?.data?.type === 'incoming_call' || raw?.data?.callId) {
-      isIncomingCall = true;
-    }
-    const badgeStr = raw?.data?.badge ?? raw?.notification?.badge;
-    if (badgeStr !== undefined && badgeStr !== null && badgeStr !== '') {
-      const parsed = parseInt(String(badgeStr), 10);
-      if (!Number.isNaN(parsed)) payloadBadge = parsed;
-    }
-  } catch (e) {}
-
-  if (isIncomingCall) {
-    return;
-  }
-
-  event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
-      // If there is an active visible foreground window client, do NOT update badge
-      // from the background service worker! The active client has real-time sockets.
-      const isAnyVisible = windowClients.some(client => client.visibilityState === 'visible');
-      if (isAnyVisible) {
-        return;
-      }
-
-      const badgePromise = payloadBadge !== null ? Promise.resolve(payloadBadge) : getBadgeCount();
-      return badgePromise.then((badgeCount) => {
-        if (badgeCount !== null) {
-          const nav = typeof navigator !== 'undefined' ? navigator : (self.navigator || null);
-          if (nav && 'setAppBadge' in nav) {
-            return nav.setAppBadge(parseInt(badgeCount)).catch((err) => {
-              console.warn('[firebase-messaging-sw.js] Failed to setAppBadge:', err);
-            });
-          }
-        }
-      });
-    })
-  );
-});
-
 function getCachedUid() {
   return caches.open('user-meta')
-    .then(cache => cache.match('/uid'))
-    .then(response => (response ? response.text() : null))
-    .catch(() => null);
+    .then(function(cache) { return cache.match('/uid'); })
+    .then(function(response) { return response ? response.text() : null; })
+    .catch(function() { return null; });
+}
+
+function getBadgeCount() {
+  return new Promise(function(resolve) {
+    getCachedUid()
+      .then(function(cacheUid) {
+        if (cacheUid) return cacheUid;
+        return new Promise(function(innerResolve) {
+          const unsubscribe = firebase.auth().onAuthStateChanged(function(user) {
+            innerResolve(user ? user.uid : null);
+            unsubscribe();
+          });
+          setTimeout(function() { innerResolve(null); }, 1000);
+        });
+      })
+      .then(function(uid) {
+        if (!uid) {
+          resolve(null);
+          return;
+        }
+        const fetchPromise = firebase.database().ref('/unseen_chat_count/' + uid).once('value')
+          .then(function(snapshot) { return snapshot.val() || 0; });
+        const timeoutPromise = new Promise(function(_, reject) {
+          setTimeout(function() { reject(new Error('timeout')); }, 2000);
+        });
+        Promise.race([fetchPromise, timeoutPromise])
+          .then(function(count) {
+            try { firebase.database().goOffline(); } catch (_) {}
+            resolve(count);
+          })
+          .catch(function() {
+            try { firebase.database().goOffline(); } catch (_) {}
+            resolve(null);
+          });
+      })
+      .catch(function() { resolve(null); });
+  });
 }
 
 function closeNotificationsByTag(tag) {
   if (!tag || !self.registration || !self.registration.getNotifications) {
     return Promise.resolve();
   }
-  return self.registration.getNotifications({ tag })
-    .then(list => {
-      list.forEach(n => n.close());
+  return self.registration.getNotifications({ tag: tag })
+    .then(function(list) {
+      list.forEach(function(n) { n.close(); });
     })
-    .catch(() => {});
+    .catch(function() {});
 }
 
-function cleanRouteId(val) {
-  if (val === null || val === undefined) return '';
-  const str = String(val).trim();
-  if (!str || str === 'null' || str === 'undefined' || str === 'false') return '';
-  return str;
-}
-
-messaging.onBackgroundMessage(function(payload) {
-  // ONLY display manual notification if payload.notification is ABSENT (i.e. a data-only message)
-  if (!payload.notification) {
-    const isCall = payload.data?.type === 'incoming_call' || Boolean(cleanRouteId(payload.data?.callId));
-    const notificationTitle = payload.data?.title || payload.data?.callerName || (isCall ? 'Incoming Call' : 'New Message');
-    const notificationOptions = {
-      body: payload.data?.body || '',
-      icon: '/icon-192.png',
-      ...(isCall ? {
-        tag: payload.data?.tag || `call_${payload.data?.callId}`,
-        renotify: true,
-        requireInteraction: true,
-        vibrate: [500, 200, 500],
-        actions: [
-          { action: 'answer', title: 'Answer' },
-          { action: 'decline', title: 'Decline' }
-        ]
-      } : {}),
-      data: {
-        type: payload.data?.type || '',
-        callId: cleanRouteId(payload.data?.callId),
-        url: payload.data?.url || '/',
-        senderId: cleanRouteId(payload.data?.senderId || payload.data?.sender_id || payload.data?.chatWith || payload.data?.chat_with),
-        groupChatId: cleanRouteId(payload.data?.groupChatId || payload.data?.group_chat_id || payload.data?.groupId || payload.data?.group_id),
-        chatId: cleanRouteId(payload.data?.chatId || payload.data?.chat_id)
-      }
-    };
-    return self.registration.showNotification(notificationTitle, notificationOptions);
-  }
-});
-
-self.addEventListener('notificationclick', function(event) {
-  console.log('[firebase-messaging-sw.js] Notification click Received.', event);
-  event.notification.close();
-
-  // Robust deep-extraction from potential FCM / APNs / WebPush message containers
-  const dataNode = event.notification.data || {};
+function extractRouteMetadata(container, rawFallbackUrl) {
+  const dataNode = (container && typeof container === 'object') ? container : {};
   const nestedData = (dataNode.data && typeof dataNode.data === 'object') ? dataNode.data : {};
-  const fcmNode = dataNode.FCM_MSG?.data || {};
-  const fcmNotification = dataNode.FCM_MSG?.notification || {};
+  const fcmNode = (dataNode.FCM_MSG && dataNode.FCM_MSG.data && typeof dataNode.FCM_MSG.data === 'object')
+    ? dataNode.FCM_MSG.data
+    : {};
+  const fcmNotif = (dataNode.FCM_MSG && dataNode.FCM_MSG.notification) ? dataNode.FCM_MSG.notification : {};
+  const webpushNotif = (dataNode.webpush && dataNode.webpush.notification) ? dataNode.webpush.notification : {};
 
-  let urlToOpen =
+  const rawUrl =
     dataNode.url ||
     nestedData.url ||
     fcmNode.url ||
-    dataNode.FCM_MSG?.fcmOptions?.link ||
-    dataNode.FCM_MSG?.webpush?.fcm_options?.link ||
+    (dataNode.fcmOptions && dataNode.fcmOptions.link) ||
+    (dataNode.FCM_MSG && dataNode.FCM_MSG.fcmOptions && dataNode.FCM_MSG.fcmOptions.link) ||
+    (dataNode.FCM_MSG && dataNode.FCM_MSG.webpush && dataNode.FCM_MSG.webpush.fcm_options && dataNode.FCM_MSG.webpush.fcm_options.link) ||
     dataNode.click_action ||
-    fcmNotification.click_action ||
+    webpushNotif.click_action ||
+    fcmNotif.click_action ||
+    rawFallbackUrl ||
     '/';
 
   let callId = cleanRouteId(dataNode.callId || nestedData.callId || fcmNode.callId);
-
-  try {
-    const parsedInitial = new URL(urlToOpen, self.location.origin);
-    if (!callId) {
-      callId = cleanRouteId(parsedInitial.searchParams.get('incoming_call'));
-    }
-  } catch (_) {}
-
-  // Incoming call notification click / Answer / Decline handling
-  if (callId) {
-    const notifTag = event.notification.tag || `call_${callId}`;
-
-    if (event.action === 'decline') {
-      event.waitUntil(
-        Promise.all([
-          closeNotificationsByTag(notifTag),
-          getCachedUid().then(async (uid) => {
-            if (!uid) return;
-            try {
-              await firebase.database().ref(`calls/${callId}/participants/${uid}/status`).set('declined');
-              await firebase.database().ref(`user_calls/${uid}/active`).set(null);
-              const metaSnap = await firebase.database().ref(`calls/${callId}/meta`).once('value');
-              const meta = metaSnap.val();
-              if (meta && !meta.is_group) {
-                await firebase.database().ref(`calls/${callId}/status`).set('ended');
-                if (meta.caller_id) {
-                  await firebase.database().ref(`user_calls/${meta.caller_id}/active`).set(null);
-                }
-              }
-            } catch (err) {
-              console.warn('[firebase-messaging-sw.js] Decline call RTDB write failed:', err);
-            } finally {
-              try { firebase.database().goOffline(); } catch (_) {}
-            }
-          }),
-          clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
-            windowClients.forEach((client) => {
-              try {
-                client.postMessage({ type: 'DECLINE_CALL', callId });
-              } catch (_) {}
-            });
-          })
-        ])
-      );
-      return;
-    }
-
-    const autoAnswer = event.action === 'answer';
-    const callUrl = `/?incoming_call=${encodeURIComponent(callId)}${autoAnswer ? '&auto_answer=1' : ''}`;
-    const absoluteCallUrl = new URL(callUrl, self.location.origin).href;
-
-    const callRouteData = {
-      type: 'OPEN_CALL',
-      callId,
-      autoAnswer,
-      url: absoluteCallUrl,
-      timestamp: Date.now()
-    };
-
-    event.waitUntil(
-      Promise.all([
-        closeNotificationsByTag(notifTag),
-        persistNotificationRoute(callRouteData)
-      ]).then(function() {
-        return clients.matchAll({ type: 'window', includeUncontrolled: true });
-      }).then(function(windowClients) {
-        const sameOrigin = windowClients.filter(function(c) {
-          try { return new URL(c.url).origin === self.location.origin; } catch (_) { return true; }
-        });
-        const targetClient =
-          sameOrigin.find(c => c.focused) ||
-          sameOrigin.find(c => c.visibilityState === 'visible') ||
-          sameOrigin[0];
-
-        if (targetClient) {
-          return dispatchToLiveClient(targetClient, callRouteData, absoluteCallUrl);
-        }
-        if (clients.openWindow) {
-          return clients.openWindow(absoluteCallUrl);
-        }
-      })
-    );
-    return;
-  }
-
-  // Extract custom payload fields supporting multiple casing formats (camelCase & snake_case)
+  let activityId = cleanRouteId(dataNode.activityId || dataNode.activity_id || nestedData.activityId || nestedData.activity_id || fcmNode.activityId || fcmNode.activity_id);
   let groupChatId = cleanRouteId(
     dataNode.groupChatId || dataNode.group_chat_id || dataNode.groupId || dataNode.group_id ||
     nestedData.groupChatId || nestedData.group_chat_id || nestedData.groupId || nestedData.group_id ||
@@ -396,15 +214,24 @@ self.addEventListener('notificationclick', function(event) {
     nestedData.senderId || nestedData.sender_id || nestedData.chatWith || nestedData.chat_with ||
     fcmNode.senderId || fcmNode.sender_id || fcmNode.chatWith || fcmNode.chat_with || fcmNode.userId || fcmNode.user_id
   );
+  let tab = cleanRouteId(dataNode.tab || nestedData.tab || fcmNode.tab);
+  let requesterId = cleanRouteId(dataNode.requesterId || dataNode.requester_id || nestedData.requesterId || fcmNode.requesterId);
 
-  // Build normalized target URL on self.location.origin preserving pathname & query params
-  const normalizedUrl = new URL(self.location.origin);
   try {
-    const parsedUrl = new URL(urlToOpen, self.location.origin);
-    normalizedUrl.pathname = parsedUrl.pathname || '/';
-    normalizedUrl.search = parsedUrl.search || '';
-    normalizedUrl.hash = parsedUrl.hash || '';
-
+    const parsedUrl = new URL(String(rawUrl), self.location.origin);
+    const pathMatch = parsedUrl.pathname.match(/^\/chat\/([^/?#]+)$/);
+    if (pathMatch && pathMatch[1]) {
+      const pathId = cleanRouteId(decodeURIComponent(pathMatch[1]));
+      const pathType = parsedUrl.searchParams.get('type');
+      if (pathType === 'group' && !groupChatId) {
+        groupChatId = pathId;
+      } else if (!genericChatId && !groupChatId && !senderId) {
+        genericChatId = pathId;
+      }
+    }
+    if (!callId) callId = cleanRouteId(parsedUrl.searchParams.get('incoming_call'));
+    if (!activityId) activityId = cleanRouteId(parsedUrl.searchParams.get('activity_id'));
+    if (!tab) tab = cleanRouteId(parsedUrl.searchParams.get('tab'));
     if (!groupChatId) {
       groupChatId = cleanRouteId(
         parsedUrl.searchParams.get('groupChatId') ||
@@ -427,58 +254,299 @@ self.addEventListener('notificationclick', function(event) {
         parsedUrl.searchParams.get('sender_id')
       );
     }
-  } catch (e) {
-    console.warn('[firebase-messaging-sw.js] URL parsing exception in notificationclick:', e);
+  } catch (_) {}
+
+  const titleHint = cleanRouteId(
+    dataNode.titleHint ||
+    dataNode.title ||
+    dataNode.callerName ||
+    nestedData.title ||
+    nestedData.callerName ||
+    fcmNode.title ||
+    fcmNotif.title
+  );
+
+  let absoluteUrl = self.location.origin + '/';
+  if (callId) {
+    absoluteUrl = new URL('/?incoming_call=' + encodeURIComponent(callId), self.location.origin).href;
+  } else if (activityId) {
+    absoluteUrl = new URL('/?activity_id=' + encodeURIComponent(activityId), self.location.origin).href;
+  } else if (groupChatId) {
+    absoluteUrl = new URL('/chat/' + encodeURIComponent(groupChatId) + '?type=group', self.location.origin).href;
+  } else if (genericChatId) {
+    absoluteUrl = new URL('/chat/' + encodeURIComponent(genericChatId), self.location.origin).href;
+  } else if (senderId) {
+    absoluteUrl = new URL('/chat/' + encodeURIComponent(senderId) + '?type=dm', self.location.origin).href;
+  } else if (tab === 'profile' || requesterId) {
+    absoluteUrl = new URL('/profile', self.location.origin).href;
+  } else {
+    try {
+      const fallbackParsed = new URL(String(rawUrl), self.location.origin);
+      if (fallbackParsed.origin === self.location.origin) {
+        absoluteUrl = fallbackParsed.href;
+      }
+    } catch (_) {}
   }
 
-  const hasChatParam =
-    normalizedUrl.searchParams.has('chatId') ||
-    normalizedUrl.searchParams.has('chat_id') ||
-    normalizedUrl.searchParams.has('chat_with') ||
-    normalizedUrl.searchParams.has('groupChatId') ||
-    normalizedUrl.searchParams.has('activity_id');
+  return {
+    callId: callId,
+    activityId: activityId,
+    groupChatId: groupChatId,
+    chatId: genericChatId,
+    senderId: senderId,
+    tab: tab,
+    requesterId: requesterId,
+    titleHint: titleHint,
+    url: absoluteUrl
+  };
+}
 
-  if (!hasChatParam) {
-    if (groupChatId) {
-      normalizedUrl.searchParams.set('chatId', groupChatId);
-    } else if (genericChatId) {
-      normalizedUrl.searchParams.set('chat_id', genericChatId);
-    } else if (senderId) {
-      normalizedUrl.searchParams.set('chat_with', senderId);
+// Single-owner Web Push handler: always displays notifications immediately with normalized data
+// (required by Apple WebKit to avoid permission revocation) and updates app badge when backgrounded.
+self.addEventListener('push', function(event) {
+  let raw = {};
+  try {
+    raw = event.data ? event.data.json() : {};
+  } catch (_) {
+    try {
+      const txt = event.data ? event.data.text() : '';
+      raw = txt ? { notification: { title: 'Socium', body: txt } } : {};
+    } catch (__) {
+      raw = {};
     }
   }
 
-  const absoluteUrl = normalizedUrl.href;
+  const notifBlock = raw.notification || {};
+  const dataBlock = raw.data || {};
+  const webpushNotif = (raw.webpush && raw.webpush.notification) ? raw.webpush.notification : {};
+
+  const routeMeta = extractRouteMetadata(raw, notifBlock.click_action || webpushNotif.click_action || '/');
+  const isIncomingCall = dataBlock.type === 'incoming_call' || Boolean(routeMeta.callId);
+
+  const title =
+    notifBlock.title ||
+    dataBlock.title ||
+    dataBlock.callerName ||
+    (isIncomingCall ? 'Incoming Call' : 'Socium');
+
+  const body = notifBlock.body || dataBlock.body || '';
+  const tag = webpushNotif.tag || dataBlock.tag || (isIncomingCall ? 'call_' + routeMeta.callId : undefined);
+  const renotify = typeof webpushNotif.renotify === 'boolean'
+    ? webpushNotif.renotify
+    : typeof notifBlock.renotify === 'boolean'
+      ? notifBlock.renotify
+      : Boolean(tag);
+
+  const showOptions = {
+    body: body,
+    icon: webpushNotif.icon || notifBlock.icon || '/icon-192.png',
+    badge: '/icon-192.png',
+    ...(tag ? { tag: tag, renotify: renotify } : {}),
+    ...(isIncomingCall ? {
+      requireInteraction: true,
+      vibrate: [500, 200, 500],
+      actions: [
+        { action: 'answer', title: 'Answer' },
+        { action: 'decline', title: 'Decline' }
+      ]
+    } : {}),
+    data: {
+      type: dataBlock.type || (isIncomingCall ? 'incoming_call' : routeMeta.activityId ? 'activity' : (routeMeta.tab === 'profile' || routeMeta.requesterId) ? 'request' : 'chat'),
+      callId: routeMeta.callId,
+      activityId: routeMeta.activityId,
+      groupChatId: routeMeta.groupChatId,
+      chatId: routeMeta.chatId,
+      senderId: routeMeta.senderId,
+      tab: routeMeta.tab,
+      requesterId: routeMeta.requesterId,
+      titleHint: title,
+      url: routeMeta.url
+    }
+  };
+
+  let payloadBadge = null;
+  const badgeStr = dataBlock.badge ?? notifBlock.badge;
+  if (badgeStr !== undefined && badgeStr !== null && badgeStr !== '') {
+    const parsed = parseInt(String(badgeStr), 10);
+    if (!Number.isNaN(parsed)) payloadBadge = parsed;
+  }
+
+  const showPromise = self.registration.showNotification(title, showOptions);
+
+  const badgePromise = isIncomingCall
+    ? Promise.resolve()
+    : clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function(windowClients) {
+        const isAnyVisible = windowClients.some(function(client) {
+          return client.visibilityState === 'visible';
+        });
+        if (isAnyVisible) return;
+
+        const badgeCountPromise = payloadBadge !== null ? Promise.resolve(payloadBadge) : getBadgeCount();
+        return badgeCountPromise.then(function(badgeCount) {
+          if (badgeCount !== null) {
+            const nav = typeof navigator !== 'undefined' ? navigator : (self.navigator || null);
+            if (nav && 'setAppBadge' in nav) {
+              return nav.setAppBadge(parseInt(badgeCount, 10)).catch(function() {});
+            }
+          }
+        });
+      }).catch(function() {});
+
+  event.waitUntil(Promise.all([showPromise, badgePromise]));
+});
+
+self.addEventListener('notificationclick', function(event) {
+  event.notification.close();
+
+  const dataNode = event.notification.data || {};
+  const meta = extractRouteMetadata(dataNode, '/');
+  const titleHint = cleanRouteId(dataNode.titleHint || event.notification.title || meta.titleHint);
+
+  // Incoming call notification click / Answer / Decline
+  if (meta.callId) {
+    const callId = meta.callId;
+    const notifTag = event.notification.tag || ('call_' + callId);
+
+    if (event.action === 'decline') {
+      event.waitUntil(
+        Promise.all([
+          closeNotificationsByTag(notifTag),
+          getCachedUid().then(async function(uid) {
+            if (!uid) return;
+            try {
+              await firebase.database().ref('calls/' + callId + '/participants/' + uid + '/status').set('declined');
+              await firebase.database().ref('user_calls/' + uid + '/active').set(null);
+              const metaSnap = await firebase.database().ref('calls/' + callId + '/meta').once('value');
+              const callMeta = metaSnap.val();
+              if (callMeta && !callMeta.is_group && callMeta.caller_id) {
+                await firebase.database().ref('calls/' + callId + '/status').set('ended');
+                await firebase.database().ref('user_calls/' + callMeta.caller_id + '/active').set(null);
+              }
+            } catch (_) {
+            } finally {
+              try { firebase.database().goOffline(); } catch (_) {}
+            }
+          }),
+          clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function(windowClients) {
+            windowClients.forEach(function(client) {
+              try { client.postMessage({ type: 'DECLINE_CALL', callId: callId }); } catch (_) {}
+            });
+          })
+        ])
+      );
+      return;
+    }
+
+    const autoAnswer = event.action === 'answer';
+    const absoluteCallUrl = new URL(
+      '/?incoming_call=' + encodeURIComponent(callId) + (autoAnswer ? '&auto_answer=1' : ''),
+      self.location.origin
+    ).href;
+
+    const callRouteData = {
+      type: 'OPEN_CALL',
+      callId: callId,
+      autoAnswer: autoAnswer,
+      url: absoluteCallUrl,
+      timestamp: Date.now()
+    };
+
+    const persistPromise = persistNotificationRoute(callRouteData);
+    const closePromise = closeNotificationsByTag(notifTag);
+
+    event.waitUntil(
+      Promise.all([
+        persistPromise,
+        closePromise,
+        clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async function(windowClients) {
+          const sameOrigin = windowClients.filter(function(c) {
+            try { return new URL(c.url).origin === self.location.origin; } catch (_) { return true; }
+          });
+          const targetClient =
+            sameOrigin.find(function(c) { return c.focused; }) ||
+            sameOrigin.find(function(c) { return c.visibilityState === 'visible'; }) ||
+            sameOrigin[0];
+
+          if (!targetClient) {
+            if (clients.openWindow) {
+              return clients.openWindow(absoluteCallUrl);
+            }
+            return;
+          }
+
+          if ('focus' in targetClient) {
+            await Promise.resolve(targetClient.focus()).catch(function() {});
+          }
+          const acked = await sendMessageWithAck(targetClient, callRouteData, 350);
+          if (!acked) {
+            if ('navigate' in targetClient) {
+              await targetClient.navigate(absoluteCallUrl).catch(function() {
+                if (clients.openWindow) return clients.openWindow(absoluteCallUrl);
+              });
+            } else if (clients.openWindow) {
+              await clients.openWindow(absoluteCallUrl).catch(function() {});
+            }
+          }
+        })
+      ])
+    );
+    return;
+  }
+
+  let routeType = 'OPEN_CHAT';
+  if (meta.activityId) {
+    routeType = 'OPEN_ACTIVITY';
+  } else if ((meta.tab === 'profile' || meta.requesterId) && !meta.groupChatId && !meta.chatId && !meta.senderId) {
+    routeType = 'OPEN_REQUESTS';
+  }
 
   const routeData = {
-    type: 'OPEN_CHAT',
-    senderId: senderId,
-    groupChatId: groupChatId,
-    chatId: genericChatId,
-    url: absoluteUrl,
+    type: routeType,
+    activityId: meta.activityId,
+    senderId: meta.senderId,
+    groupChatId: meta.groupChatId,
+    chatId: meta.chatId,
+    tab: meta.tab,
+    requesterId: meta.requesterId,
+    titleHint: titleHint,
+    url: meta.url,
     timestamp: Date.now()
   };
 
-  broadcastRouteMessage(routeData);
+  // Start storage persistence immediately in parallel WITHOUT blocking clients.matchAll / openWindow!
+  const persistPromise = persistNotificationRoute(routeData);
 
-  event.waitUntil(
-    persistNotificationRoute(routeData).then(function() {
-      return clients.matchAll({ type: 'window', includeUncontrolled: true });
-    }).then(function(windowClients) {
-      const sameOrigin = windowClients.filter(function(c) {
-        try { return new URL(c.url).origin === self.location.origin; } catch (_) { return true; }
-      });
-      const targetClient =
-        sameOrigin.find(c => c.focused) ||
-        sameOrigin.find(c => c.visibilityState === 'visible') ||
-        sameOrigin[0];
+  const clientActionPromise = clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async function(windowClients) {
+    const sameOrigin = windowClients.filter(function(c) {
+      try { return new URL(c.url).origin === self.location.origin; } catch (_) { return true; }
+    });
+    const targetClient =
+      sameOrigin.find(function(c) { return c.focused; }) ||
+      sameOrigin.find(function(c) { return c.visibilityState === 'visible'; }) ||
+      sameOrigin[0];
 
-      if (targetClient) {
-        return dispatchToLiveClient(targetClient, routeData, absoluteUrl);
-      }
+    if (!targetClient) {
       if (clients.openWindow) {
-        return clients.openWindow(absoluteUrl);
+        return clients.openWindow(routeData.url);
       }
-    })
-  );
+      return;
+    }
+
+    if ('focus' in targetClient) {
+      await Promise.resolve(targetClient.focus()).catch(function() {});
+    }
+
+    const acked = await sendMessageWithAck(targetClient, routeData, 350);
+    if (!acked) {
+      if ('navigate' in targetClient) {
+        await targetClient.navigate(routeData.url).catch(function() {
+          if (clients.openWindow) return clients.openWindow(routeData.url);
+        });
+      } else if (clients.openWindow) {
+        await clients.openWindow(routeData.url).catch(function() {});
+      }
+    }
+  });
+
+  event.waitUntil(Promise.all([persistPromise, clientActionPromise]));
 });

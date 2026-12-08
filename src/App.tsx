@@ -100,6 +100,7 @@ export default function App() {
     setViewingProfileData,
     initialActiveChat,
     setInitialActiveChat,
+    syncChatUrl,
     isChatRoomOpen,
     setIsChatRoomOpen,
     isImageViewerOpen,
@@ -475,7 +476,11 @@ export default function App() {
                  <Chat 
                    currentUserId={session.user.id} 
                    initialActiveChat={initialActiveChat}
-                   onCloseChat={() => setInitialActiveChat(null)}
+                   onCloseChat={() => {
+                     setInitialActiveChat(null);
+                     syncChatUrl(null);
+                   }}
+                   onActiveChatChange={(chat) => syncChatUrl(chat, 'push')}
                    onChatStateChange={setIsChatRoomOpen}
                  />
                </motion.div>
@@ -585,8 +590,9 @@ export default function App() {
         <BottomNav 
            activeTab={activeTab} 
            setActiveTab={(tab) => {
-             setActiveTab(tab);
              setViewingProfileId(null);
+             setInitialActiveChat(null);
+             setActiveTab(tab);
            }} 
            unreadCount={totalUnread}
            activeVibeInitiatorProfile={vibeInitiatorProfile}

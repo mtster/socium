@@ -16,10 +16,11 @@ interface ChatProps {
   currentUserId: string;
   initialActiveChat?: ChatListItemType | null;
   onCloseChat?: () => void;
+  onActiveChatChange?: (chat: ChatListItemType | null) => void;
   onChatStateChange?: (isOpen: boolean) => void;
 }
 
-export default function Chat({ currentUserId, initialActiveChat, onCloseChat, onChatStateChange }: ChatProps) {
+export default function Chat({ currentUserId, initialActiveChat, onCloseChat, onActiveChatChange, onChatStateChange }: ChatProps) {
   const { 
     chats, 
     loading, 
@@ -37,6 +38,11 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
   const [isGroupSettingsOpen, setIsGroupSettingsOpen] = useState(false);
 
   useEffect(() => { onChatStateChange?.(!!activeChat); }, [activeChat, onChatStateChange]);
+  useEffect(() => {
+    return () => {
+      onChatStateChange?.(false);
+    };
+  }, [onChatStateChange]);
 
   useEffect(() => {
     const handleOpenCreateGroup = () => setIsCreatingGroup(true);
@@ -138,6 +144,7 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
                 onClick={() => {
                   markChatAsSeenOptimistically(c.id);
                   setActiveChat(c);
+                  onActiveChatChange?.(c);
                 }} 
                 className="w-full flex items-center p-4 border-b border-white/5 active:bg-white/5 transition-colors gap-4 text-left cursor-pointer"
               >
@@ -256,6 +263,7 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
              updateChatList(prev => [chat, ...prev]);
              setIsCreatingGroup(false);
              setActiveChat(chat);
+             onActiveChatChange?.(chat);
           }}
         />
       )}

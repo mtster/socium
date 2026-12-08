@@ -31,10 +31,23 @@ let lastSwUpdateCheckAt = 0;
 export const ensureServiceWorkerRegistration = async (): Promise<ServiceWorkerRegistration | undefined> => {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return undefined;
   try {
-    let reg = await navigator.serviceWorker.getRegistration('/firebase-messaging-sw.js');
+    const registrations = await navigator.serviceWorker.getRegistrations();
+    for (const r of registrations) {
+      const scriptUrl = r.active?.scriptURL || r.waiting?.scriptURL || r.installing?.scriptURL || '';
+      if (scriptUrl && !scriptUrl.includes('firebase-messaging-sw.js')) {
+        r.unregister().catch(() => {});
+      }
+    }
+
+    let reg = registrations.find((r) => {
+      const scriptUrl = r.active?.scriptURL || r.waiting?.scriptURL || r.installing?.scriptURL || '';
+      return scriptUrl.includes('firebase-messaging-sw.js');
+    });
+
     if (!reg) {
       reg = await navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' });
     }
+
     const now = Date.now();
     if (now - lastSwUpdateCheckAt > 60_000) {
       lastSwUpdateCheckAt = now;
