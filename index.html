@@ -4,14 +4,123 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-visual" />
     <title>Socium</title>
+    <meta name="theme-color" content="#000000" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Socium" />
     <link rel="manifest" href="/manifest.json" />
     <link rel="apple-touch-icon" href="/icon-512.png" />
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        background-color: #000000;
+        color: #ffffff;
+      }
+      .socium-boot-screen {
+        position: fixed;
+        inset: 0;
+        z-index: 999;
+        background-color: #000000;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: env(safe-area-inset-top) 24px env(safe-area-inset-bottom);
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .socium-wordmark {
+        position: relative;
+        display: inline-block;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-size: clamp(1.5rem, 6.2vw, 3.25rem);
+        font-weight: 600;
+        line-height: 1;
+        letter-spacing: clamp(0.42em, 1.6vw, 0.62em);
+        padding-left: clamp(0.42em, 1.6vw, 0.62em);
+        text-transform: uppercase;
+        white-space: nowrap;
+      }
+      .socium-wordmark-text {
+        position: relative;
+        z-index: 1;
+        display: inline-block;
+        color: transparent;
+        -webkit-text-fill-color: transparent;
+        background-image: linear-gradient(
+          105deg,
+          rgba(255, 255, 255, 0.16) 0%,
+          rgba(255, 255, 255, 0.16) 38%,
+          rgba(255, 255, 255, 0.62) 45%,
+          rgba(255, 255, 255, 1) 50%,
+          rgba(255, 255, 255, 0.62) 55%,
+          rgba(255, 255, 255, 0.16) 62%,
+          rgba(255, 255, 255, 0.16) 100%
+        );
+        background-size: 300% 100%;
+        background-position: 100% 50%;
+        -webkit-background-clip: text;
+        background-clip: text;
+        animation: sociumLightSweep 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+      .socium-wordmark-glow-wrap {
+        position: absolute;
+        inset: 0;
+        padding-left: inherit;
+        filter: blur(10px);
+        opacity: 0.45;
+        pointer-events: none;
+      }
+      .socium-wordmark-glow {
+        display: inline-block;
+        color: transparent;
+        -webkit-text-fill-color: transparent;
+        background-image: linear-gradient(
+          105deg,
+          rgba(255, 255, 255, 0) 0%,
+          rgba(255, 255, 255, 0) 41%,
+          rgba(255, 255, 255, 0.85) 50%,
+          rgba(255, 255, 255, 0) 59%,
+          rgba(255, 255, 255, 0) 100%
+        );
+        background-size: 300% 100%;
+        background-position: 100% 50%;
+        -webkit-background-clip: text;
+        background-clip: text;
+        animation: sociumLightSweep 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+      @keyframes sociumLightSweep {
+        0% {
+          background-position: 100% 50%;
+        }
+        78%, 100% {
+          background-position: 0% 50%;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .socium-wordmark-text {
+          animation: none;
+          background-image: none;
+          color: rgba(255, 255, 255, 0.85);
+          -webkit-text-fill-color: rgba(255, 255, 255, 0.85);
+        }
+        .socium-wordmark-glow-wrap {
+          display: none;
+        }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="socium-boot-screen" role="status" aria-label="Loading Socium">
+        <span class="socium-wordmark">
+          <span class="socium-wordmark-glow-wrap" aria-hidden="true">
+            <span class="socium-wordmark-glow">SOCIUM</span>
+          </span>
+          <span class="socium-wordmark-text">SOCIUM</span>
+        </span>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
