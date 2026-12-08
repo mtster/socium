@@ -85,6 +85,7 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
       if (e.detail?.tabId === 'chat') {
         if (activeChat) {
           setActiveChat(null);
+          onCloseChat?.();
         } else if (scrollRef.current) {
           scrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
           userHasScrolledRef.current = false;
@@ -201,6 +202,7 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
           <AnimatePresence>
             {activeChat && (
               <ChatRoom 
+                key={activeChat.id}
                 currentUserId={currentUserId} 
                 activeChat={activeChat} 
                 onClose={() => { 

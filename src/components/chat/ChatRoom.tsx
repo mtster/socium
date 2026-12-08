@@ -16,6 +16,7 @@ import { AudioCallBanner } from './AudioCallBanner';
 import { parseLocation, openInAppleMaps, openInGoogleMaps } from './locationUtils';
 
 interface ChatRoomProps {
+  key?: string;
   currentUserId: string;
   activeChat: ChatListItemType;
   onClose: () => void;

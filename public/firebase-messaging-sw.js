@@ -134,10 +134,17 @@ function closeNotificationsByTag(tag) {
     .catch(() => {});
 }
 
+function cleanRouteId(val) {
+  if (val === null || val === undefined) return '';
+  const str = String(val).trim();
+  if (!str || str === 'null' || str === 'undefined' || str === 'false') return '';
+  return str;
+}
+
 messaging.onBackgroundMessage(function(payload) {
   // ONLY display manual notification if payload.notification is ABSENT (i.e. a data-only message)
   if (!payload.notification) {
-    const isCall = payload.data?.type === 'incoming_call' || Boolean(payload.data?.callId);
+    const isCall = payload.data?.type === 'incoming_call' || Boolean(cleanRouteId(payload.data?.callId));
     const notificationTitle = payload.data?.title || payload.data?.callerName || (isCall ? 'Incoming Call' : 'New Message');
     const notificationOptions = {
       body: payload.data?.body || '',
@@ -154,10 +161,11 @@ messaging.onBackgroundMessage(function(payload) {
       } : {}),
       data: {
         type: payload.data?.type || '',
-        callId: payload.data?.callId || '',
+        callId: cleanRouteId(payload.data?.callId),
         url: payload.data?.url || '/',
-        senderId: payload.data?.senderId || payload.data?.sender_id || '',
-        groupChatId: payload.data?.groupChatId || payload.data?.group_chat_id || ''
+        senderId: cleanRouteId(payload.data?.senderId || payload.data?.sender_id || payload.data?.chatWith || payload.data?.chat_with),
+        groupChatId: cleanRouteId(payload.data?.groupChatId || payload.data?.group_chat_id || payload.data?.groupId || payload.data?.group_id),
+        chatId: cleanRouteId(payload.data?.chatId || payload.data?.chat_id)
       }
     };
     return self.registration.showNotification(notificationTitle, notificationOptions);
@@ -168,18 +176,28 @@ self.addEventListener('notificationclick', function(event) {
   console.log('[firebase-messaging-sw.js] Notification click Received.', event);
   event.notification.close();
 
-  // Robust deep-extraction from potential FCM message containers
+  // Robust deep-extraction from potential FCM / APNs / WebPush message containers
   const dataNode = event.notification.data || {};
+  const nestedData = (dataNode.data && typeof dataNode.data === 'object') ? dataNode.data : {};
   const fcmNode = dataNode.FCM_MSG?.data || {};
   const fcmNotification = dataNode.FCM_MSG?.notification || {};
 
-  let urlToOpen = dataNode.url || fcmNode.url || dataNode.FCM_MSG?.webpush?.fcm_options?.link || dataNode.click_action || fcmNotification.click_action || '/';
-  let callId = dataNode.callId || fcmNode.callId || '';
+  let urlToOpen =
+    dataNode.url ||
+    nestedData.url ||
+    fcmNode.url ||
+    dataNode.FCM_MSG?.fcmOptions?.link ||
+    dataNode.FCM_MSG?.webpush?.fcm_options?.link ||
+    dataNode.click_action ||
+    fcmNotification.click_action ||
+    '/';
+
+  let callId = cleanRouteId(dataNode.callId || nestedData.callId || fcmNode.callId);
 
   try {
     const parsedInitial = new URL(urlToOpen, self.location.origin);
     if (!callId) {
-      callId = parsedInitial.searchParams.get('incoming_call') || '';
+      callId = cleanRouteId(parsedInitial.searchParams.get('incoming_call'));
     }
   } catch (_) {}
 
@@ -243,14 +261,19 @@ self.addEventListener('notificationclick', function(event) {
       ]).then(function() {
         return clients.matchAll({ type: 'window', includeUncontrolled: true });
       }).then(function(windowClients) {
-        for (let i = 0; i < windowClients.length; i++) {
-          const client = windowClients[i];
-          if ('focus' in client) {
-            try {
-              client.postMessage({ type: 'OPEN_CALL', callId, autoAnswer, url: absoluteCallUrl });
-            } catch (_) {}
-            return client.focus();
-          }
+        const sameOrigin = windowClients.filter(function(c) {
+          try { return new URL(c.url).origin === self.location.origin; } catch (_) { return true; }
+        });
+        const targetClient =
+          sameOrigin.find(c => c.focused) ||
+          sameOrigin.find(c => c.visibilityState === 'visible') ||
+          sameOrigin[0];
+
+        if (targetClient && 'focus' in targetClient) {
+          try {
+            targetClient.postMessage({ type: 'OPEN_CALL', callId, autoAnswer, url: absoluteCallUrl });
+          } catch (_) {}
+          return targetClient.focus();
         }
         if (clients.openWindow) {
           return clients.openWindow(absoluteCallUrl);
@@ -261,39 +284,81 @@ self.addEventListener('notificationclick', function(event) {
   }
 
   // Extract custom payload fields supporting multiple casing formats (camelCase & snake_case)
-  let senderId = dataNode.senderId || dataNode.sender_id || fcmNode.senderId || fcmNode.sender_id || '';
-  let groupChatId = dataNode.groupChatId || dataNode.group_chat_id || fcmNode.groupChatId || fcmNode.group_chat_id || '';
+  let groupChatId = cleanRouteId(
+    dataNode.groupChatId || dataNode.group_chat_id || dataNode.groupId || dataNode.group_id ||
+    nestedData.groupChatId || nestedData.group_chat_id || nestedData.groupId || nestedData.group_id ||
+    fcmNode.groupChatId || fcmNode.group_chat_id || fcmNode.groupId || fcmNode.group_id
+  );
+  let genericChatId = cleanRouteId(
+    dataNode.chatId || dataNode.chat_id ||
+    nestedData.chatId || nestedData.chat_id ||
+    fcmNode.chatId || fcmNode.chat_id
+  );
+  let senderId = cleanRouteId(
+    dataNode.senderId || dataNode.sender_id || dataNode.chatWith || dataNode.chat_with || dataNode.userId || dataNode.user_id ||
+    nestedData.senderId || nestedData.sender_id || nestedData.chatWith || nestedData.chat_with ||
+    fcmNode.senderId || fcmNode.sender_id || fcmNode.chatWith || fcmNode.chat_with || fcmNode.userId || fcmNode.user_id
+  );
 
-  // Fail-safe: extract search parameters directly from the payload's url
+  // Build normalized target URL on self.location.origin preserving pathname & query params
+  const normalizedUrl = new URL(self.location.origin);
   try {
     const parsedUrl = new URL(urlToOpen, self.location.origin);
+    normalizedUrl.pathname = parsedUrl.pathname || '/';
+    normalizedUrl.search = parsedUrl.search || '';
+    normalizedUrl.hash = parsedUrl.hash || '';
+
     if (!groupChatId) {
-      groupChatId = parsedUrl.searchParams.get('chatId') || parsedUrl.searchParams.get('groupChatId') || '';
+      groupChatId = cleanRouteId(
+        parsedUrl.searchParams.get('groupChatId') ||
+        parsedUrl.searchParams.get('group_chat_id') ||
+        parsedUrl.searchParams.get('groupId') ||
+        parsedUrl.searchParams.get('group_id')
+      );
+    }
+    if (!genericChatId) {
+      genericChatId = cleanRouteId(
+        parsedUrl.searchParams.get('chatId') ||
+        parsedUrl.searchParams.get('chat_id')
+      );
     }
     if (!senderId) {
-      senderId = parsedUrl.searchParams.get('chat_with') || parsedUrl.searchParams.get('senderId') || '';
+      senderId = cleanRouteId(
+        parsedUrl.searchParams.get('chat_with') ||
+        parsedUrl.searchParams.get('chatWith') ||
+        parsedUrl.searchParams.get('senderId') ||
+        parsedUrl.searchParams.get('sender_id')
+      );
     }
   } catch (e) {
     console.warn('[firebase-messaging-sw.js] URL parsing exception in notificationclick:', e);
   }
 
-  // Inject proper query parameters to ensure SPA initial load knows which route to mount
-  if (groupChatId && !urlToOpen.includes('chat_with=') && !urlToOpen.includes('chatId=')) {
-    urlToOpen += (urlToOpen.includes('?') ? '&' : '?') + `chatId=${groupChatId}`;
-  } else if (senderId && !urlToOpen.includes('chat_with=') && !urlToOpen.includes('chatId=')) {
-    urlToOpen += (urlToOpen.includes('?') ? '&' : '?') + `chat_with=${senderId}`;
+  const hasChatParam =
+    normalizedUrl.searchParams.has('chatId') ||
+    normalizedUrl.searchParams.has('chat_id') ||
+    normalizedUrl.searchParams.has('chat_with') ||
+    normalizedUrl.searchParams.has('groupChatId') ||
+    normalizedUrl.searchParams.has('activity_id');
+
+  if (!hasChatParam) {
+    if (groupChatId) {
+      normalizedUrl.searchParams.set('chatId', groupChatId);
+    } else if (genericChatId) {
+      normalizedUrl.searchParams.set('chat_id', genericChatId);
+    } else if (senderId) {
+      normalizedUrl.searchParams.set('chat_with', senderId);
+    }
   }
 
-  // Use dynamic self.location.origin instead of a hardcoded string!
-  // This enables perfect routing across all preview URLs, development containers, and custom domains.
-  const baseUrl = self.location.origin;
-  const absoluteUrl = new URL(urlToOpen, baseUrl).href;
+  const absoluteUrl = normalizedUrl.href;
 
   event.waitUntil(
     caches.open('notification-route').then(function(cache) {
       const routeData = {
         senderId: senderId,
         groupChatId: groupChatId,
+        chatId: genericChatId,
         url: absoluteUrl,
         timestamp: Date.now()
       };
@@ -306,28 +371,29 @@ self.addEventListener('notificationclick', function(event) {
     }).then(function() {
       return clients.matchAll({ type: 'window', includeUncontrolled: true });
     }).then(function(windowClients) {
-      let focused = false;
-      for (let i = 0; i < windowClients.length; i++) {
-        const client = windowClients[i];
-        if ('focus' in client) {
-          try {
-            client.postMessage({ type: 'OPEN_CHAT', senderId: senderId, groupChatId: groupChatId, url: absoluteUrl });
-          } catch (e) {
-            console.warn('[firebase-messaging-sw.js] postMessage failed:', e);
-          }
-          
-          client.focus();
-          
-          if ('navigate' in client) {
-            client.navigate(absoluteUrl).catch((err) => {
-              console.warn('[firebase-messaging-sw.js] client.navigate failed:', err);
-            });
-          }
-          focused = true;
-          break;
+      const sameOrigin = windowClients.filter(function(c) {
+        try { return new URL(c.url).origin === self.location.origin; } catch (_) { return true; }
+      });
+      const targetClient =
+        sameOrigin.find(c => c.focused) ||
+        sameOrigin.find(c => c.visibilityState === 'visible') ||
+        sameOrigin[0];
+
+      if (targetClient && 'focus' in targetClient) {
+        try {
+          targetClient.postMessage({
+            type: 'OPEN_CHAT',
+            senderId: senderId,
+            groupChatId: groupChatId,
+            chatId: genericChatId,
+            url: absoluteUrl
+          });
+        } catch (e) {
+          console.warn('[firebase-messaging-sw.js] postMessage failed:', e);
         }
+        return targetClient.focus();
       }
-      if (!focused && clients.openWindow) {
+      if (clients.openWindow) {
         return clients.openWindow(absoluteUrl);
       }
     })

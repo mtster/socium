@@ -342,10 +342,16 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
   // Custom events and listeners
   useEffect(() => {
     const handleOpenChat = (e: any) => {
-      const targetChatId = e.detail.profile.id;
+      const targetProfile = e.detail?.profile;
+      if (!targetProfile?.id) return;
+      const targetChatId = targetProfile.id;
       const alreadyOpen = (window as any).currentChatUserId === targetChatId;
       setFloatingAvatar(null);
-      setInitialActiveChat(e.detail.profile);
+      setIsFeedInboxOpen(false);
+      setInitialActiveChat({
+        ...targetProfile,
+        name: targetProfile.name || targetProfile.full_name || targetProfile.username || 'Chat',
+      });
       setViewingProfileId(null);
       setActiveTab('chat');
       if (alreadyOpen) {
@@ -430,277 +436,337 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     };
   }, [session, initialActiveChat]);
 
-  // Visibility and link parameters
-  const checkUrlParamsAndRoute = async () => {
-    if (typeof window === 'undefined') return;
-    const urlParams = new URLSearchParams(window.location.search);
-    const incomingCallId = urlParams.get('incoming_call');
-    const autoAnswer = urlParams.get('auto_answer') === '1';
-    const chatWith = urlParams.get('chat_with') || urlParams.get('chatId');
-    const activityId = urlParams.get('activity_id');
+  const sessionUserIdRef = useRef<string | undefined>(session?.user?.id);
+  sessionUserIdRef.current = session?.user?.id;
+  const pendingSwMessageRef = useRef<any>(null);
+  const navQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const lastNavTargetRef = useRef<{ key: string; at: number } | null>(null);
 
-    if (incomingCallId) {
-      window.history.replaceState({}, document.title, window.location.pathname);
-      window.dispatchEvent(new CustomEvent('openIncomingCall', { detail: { callId: incomingCallId, autoAnswer } }));
-      return;
+  const cleanRouteId = (val: any): string => {
+    if (val === null || val === undefined) return '';
+    const str = String(val).trim();
+    if (!str || str === 'null' || str === 'undefined' || str === 'false') return '';
+    return str;
+  };
+
+  const enqueueNavigation = (fn: () => Promise<void>) => {
+    navQueueRef.current = navQueueRef.current.then(fn, fn);
+    return navQueueRef.current;
+  };
+
+  const buildGroupChatObj = (groupChat: any) => ({
+    id: groupChat.id,
+    name: groupChat.name || 'Group',
+    username: groupChat.name || 'Group',
+    full_name: groupChat.name || 'Group',
+    avatar_url: groupChat.avatar_url || null,
+    isGroup: true,
+    groupChat,
+  });
+
+  const buildDmChatObj = (senderProfile: any) => ({
+    ...senderProfile,
+    name: senderProfile.full_name || senderProfile.username || 'Chat',
+  });
+
+  const openExactChatById = async (
+    rawId: string,
+    kindHint: 'group' | 'dm' | 'auto' = 'auto'
+  ): Promise<boolean> => {
+    const targetId = cleanRouteId(rawId);
+    if (!targetId) return false;
+
+    const now = Date.now();
+    if (
+      lastNavTargetRef.current &&
+      lastNavTargetRef.current.key === targetId &&
+      now - lastNavTargetRef.current.at < 1200
+    ) {
+      return true;
+    }
+
+    let resolvedChat: any = null;
+
+    try {
+      if (kindHint === 'group') {
+        const { data: groupChat } = await supabase
+          .from('group_chats')
+          .select('*')
+          .eq('id', targetId)
+          .maybeSingle();
+        if (groupChat) {
+          resolvedChat = buildGroupChatObj(groupChat);
+        } else {
+          const { data: senderProfile } = await supabase
+            .from('profiles')
+            .select('*')
+            .eq('id', targetId)
+            .maybeSingle();
+          if (senderProfile) resolvedChat = buildDmChatObj(senderProfile);
+        }
+      } else if (kindHint === 'dm') {
+        const { data: senderProfile } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', targetId)
+          .maybeSingle();
+        if (senderProfile) {
+          resolvedChat = buildDmChatObj(senderProfile);
+        } else {
+          const { data: groupChat } = await supabase
+            .from('group_chats')
+            .select('*')
+            .eq('id', targetId)
+            .maybeSingle();
+          if (groupChat) resolvedChat = buildGroupChatObj(groupChat);
+        }
+      } else {
+        const [{ data: groupChat }, { data: senderProfile }] = await Promise.all([
+          supabase.from('group_chats').select('*').eq('id', targetId).maybeSingle(),
+          supabase.from('profiles').select('*').eq('id', targetId).maybeSingle(),
+        ]);
+        if (groupChat) {
+          resolvedChat = buildGroupChatObj(groupChat);
+        } else if (senderProfile) {
+          resolvedChat = buildDmChatObj(senderProfile);
+        }
+      }
+    } catch (err) {
+      console.warn('Error resolving notification chat target:', err);
+    }
+
+    if (!resolvedChat) {
+      return false;
+    }
+
+    lastNavTargetRef.current = { key: targetId, at: Date.now() };
+    const alreadyOpen = (window as any).currentChatUserId === resolvedChat.id;
+
+    setFloatingAvatar(null);
+    setIsFeedInboxOpen(false);
+    setShowNotifPromoPopup(false);
+    setViewingProfileId(null);
+    setInitialActiveChat(resolvedChat);
+    setActiveTab('chat');
+
+    if (alreadyOpen) {
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('refreshActiveChat', { detail: { chatId: resolvedChat.id } }));
+      }, 50);
+    }
+    return true;
+  };
+
+  const resolveNotificationPayload = async (payload: {
+    callId?: any;
+    autoAnswer?: boolean;
+    senderId?: any;
+    sender_id?: any;
+    groupChatId?: any;
+    group_chat_id?: any;
+    groupId?: any;
+    group_id?: any;
+    chatId?: any;
+    chat_id?: any;
+    chatWith?: any;
+    chat_with?: any;
+    url?: any;
+    activityId?: any;
+  }): Promise<boolean> => {
+    let callId = cleanRouteId(payload.callId);
+    let autoAnswer = Boolean(payload.autoAnswer);
+    let activityId = cleanRouteId(payload.activityId);
+    let groupChatId = cleanRouteId(
+      payload.groupChatId || payload.group_chat_id || payload.groupId || payload.group_id
+    );
+    let genericChatId = cleanRouteId(payload.chatId || payload.chat_id);
+    let senderId = cleanRouteId(
+      payload.senderId || payload.sender_id || payload.chatWith || payload.chat_with
+    );
+
+    if (payload.url) {
+      try {
+        const parsed = new URL(String(payload.url), window.location.origin);
+        if (!callId) callId = cleanRouteId(parsed.searchParams.get('incoming_call'));
+        if (!autoAnswer) autoAnswer = parsed.searchParams.get('auto_answer') === '1';
+        if (!activityId) activityId = cleanRouteId(parsed.searchParams.get('activity_id'));
+        if (!groupChatId) {
+          groupChatId = cleanRouteId(
+            parsed.searchParams.get('groupChatId') ||
+            parsed.searchParams.get('group_chat_id') ||
+            parsed.searchParams.get('groupId') ||
+            parsed.searchParams.get('group_id')
+          );
+        }
+        if (!genericChatId) {
+          genericChatId = cleanRouteId(
+            parsed.searchParams.get('chatId') ||
+            parsed.searchParams.get('chat_id')
+          );
+        }
+        if (!senderId) {
+          senderId = cleanRouteId(
+            parsed.searchParams.get('chat_with') ||
+            parsed.searchParams.get('chatWith') ||
+            parsed.searchParams.get('senderId') ||
+            parsed.searchParams.get('sender_id')
+          );
+        }
+      } catch (_) {}
+    }
+
+    if (callId) {
+      window.dispatchEvent(new CustomEvent('openIncomingCall', { detail: { callId, autoAnswer } }));
+      return true;
     }
 
     if (activityId) {
-      window.history.replaceState({}, document.title, window.location.pathname);
+      setViewingProfileId(null);
       setActiveTab('feed');
       setIsFeedInboxOpen(true);
       setTimeout(() => {
         window.dispatchEvent(new CustomEvent('openActivityId', { detail: { activityId } }));
       }, 500);
-      return;
-    }
-    
-    if (!chatWith) return;
-
-    try {
-      const { data: senderProfile } = await supabase.from('profiles').select('*').eq('id', chatWith).single();
-      if (senderProfile) {
-        const alreadyOpen = (window as any).currentChatUserId === senderProfile.id;
-        window.history.replaceState({}, document.title, window.location.pathname);
-        setFloatingAvatar(null);
-        setInitialActiveChat(senderProfile);
-        setViewingProfileId(null);
-        setActiveTab('chat');
-        if (alreadyOpen) {
-          setTimeout(() => {
-            window.dispatchEvent(new CustomEvent('refreshActiveChat', { detail: { chatId: senderProfile.id } }));
-          }, 50);
-        }
-        return;
-      }
-    } catch (err) {
-      console.warn("Not a profiles row, checking group_chats:", err);
+      return true;
     }
 
-    try {
-      const { data: groupChat } = await supabase.from('group_chats').select('*').eq('id', chatWith).single();
-      if (groupChat) {
-        const alreadyOpen = (window as any).currentChatUserId === groupChat.id;
-        window.history.replaceState({}, document.title, window.location.pathname);
-        setFloatingAvatar(null);
-        setInitialActiveChat({
-          id: groupChat.id,
-          username: groupChat.name || 'Group',
-          full_name: groupChat.name || 'Group',
-          avatar_url: groupChat.avatar_url || null,
-          isGroup: true
-        } as any);
-        setViewingProfileId(null);
-        setActiveTab('chat');
-        if (alreadyOpen) {
-          setTimeout(() => {
-            window.dispatchEvent(new CustomEvent('refreshActiveChat', { detail: { chatId: groupChat.id } }));
-          }, 50);
-        }
-        return;
-      }
-    } catch (err) {
-      console.warn("Not a group chat row either:", err);
+    if (groupChatId) {
+      const opened = await openExactChatById(groupChatId, 'group');
+      if (opened) return true;
+    }
+    if (genericChatId) {
+      const opened = await openExactChatById(genericChatId, 'auto');
+      if (opened) return true;
+    }
+    if (senderId) {
+      const opened = await openExactChatById(senderId, 'dm');
+      if (opened) return true;
     }
 
-    window.history.replaceState({}, document.title, window.location.pathname);
-    setInitialActiveChat(null);
-    setActiveTab('chat');
+    return false;
   };
 
-  const checkNotificationRouteAndNavigate = async () => {
-    if (typeof window === 'undefined' || !('caches' in window)) return;
-    try {
-      const cache = await caches.open('notification-route');
-      const response = await cache.match('/target-route');
-      if (response) {
-        const data = await response.json();
-        await cache.delete('/target-route');
-        
-        const callId = data.callId;
-        const autoAnswer = Boolean(data.autoAnswer);
-        const senderId = data.senderId;
-        const groupChatId = data.groupChatId;
-        const targetUrl = data.url;
+  const processPendingRoutes = () =>
+    enqueueNavigation(async () => {
+      if (typeof window === 'undefined' || !sessionUserIdRef.current) return;
 
-        if (callId) {
-          window.dispatchEvent(new CustomEvent('openIncomingCall', { detail: { callId, autoAnswer } }));
-          return;
-        }
-
-        let activityId = null;
-        if (targetUrl) {
-          try {
-            const parsed = new URL(targetUrl);
-            activityId = parsed.searchParams.get('activity_id');
-          } catch(e) {}
-        }
-        
-        if (activityId) {
-          setActiveTab('feed');
-          setIsFeedInboxOpen(true);
-          setTimeout(() => {
-            window.dispatchEvent(new CustomEvent('openActivityId', { detail: { activityId } }));
-          }, 500);
-          return;
-        }
-        
-        if (groupChatId) {
-          const { data: groupChat } = await supabase.from('group_chats').select('*').eq('id', groupChatId).single();
-          if (groupChat) {
-            const alreadyOpen = (window as any).currentChatUserId === groupChat.id;
-            setFloatingAvatar(null);
-            setInitialActiveChat({
-              id: groupChat.id,
-              username: groupChat.name || 'Group',
-              full_name: groupChat.name || 'Group',
-              avatar_url: groupChat.avatar_url || null,
-              isGroup: true
-            } as any);
-            setViewingProfileId(null);
-            setActiveTab('chat');
-            if (alreadyOpen) {
-              setTimeout(() => {
-                window.dispatchEvent(new CustomEvent('refreshActiveChat', { detail: { chatId: groupChat.id } }));
-              }, 50);
-            }
-            return;
-          }
-        } else if (senderId) {
-          const { data: senderProfile } = await supabase.from('profiles').select('*').eq('id', senderId).single();
-          if (senderProfile) {
-            const alreadyOpen = (window as any).currentChatUserId === senderProfile.id;
-            setFloatingAvatar(null);
-            setInitialActiveChat(senderProfile);
-            setViewingProfileId(null);
-            setActiveTab('chat');
-            if (alreadyOpen) {
-              setTimeout(() => {
-                window.dispatchEvent(new CustomEvent('refreshActiveChat', { detail: { chatId: senderProfile.id } }));
-              }, 50);
-            }
-            return;
-          }
-        }
-        
-        setInitialActiveChat(null);
-        setActiveTab('chat');
+      // 1. Replay any SW message that arrived while session was still hydrating
+      if (pendingSwMessageRef.current) {
+        const queuedMsg = pendingSwMessageRef.current;
+        pendingSwMessageRef.current = null;
+        await resolveNotificationPayload(queuedMsg);
       }
-    } catch (err) {
-      console.warn('Error checking stored notification route:', err);
-    }
-  };
+
+      // 2. Check current URL query parameters
+      const urlParams = new URLSearchParams(window.location.search);
+      const hasUrlRouteParam =
+        urlParams.has('incoming_call') ||
+        urlParams.has('activity_id') ||
+        urlParams.has('chat_with') ||
+        urlParams.has('chatWith') ||
+        urlParams.has('chatId') ||
+        urlParams.has('chat_id') ||
+        urlParams.has('groupChatId') ||
+        urlParams.has('group_chat_id') ||
+        urlParams.has('groupId') ||
+        urlParams.has('group_id') ||
+        urlParams.has('senderId') ||
+        urlParams.has('sender_id');
+
+      if (hasUrlRouteParam) {
+        const urlPayload = {
+          callId: urlParams.get('incoming_call'),
+          autoAnswer: urlParams.get('auto_answer') === '1',
+          activityId: urlParams.get('activity_id'),
+          groupChatId:
+            urlParams.get('groupChatId') ||
+            urlParams.get('group_chat_id') ||
+            urlParams.get('groupId') ||
+            urlParams.get('group_id'),
+          chatId: urlParams.get('chatId') || urlParams.get('chat_id'),
+          senderId:
+            urlParams.get('chat_with') ||
+            urlParams.get('chatWith') ||
+            urlParams.get('senderId') ||
+            urlParams.get('sender_id'),
+          url: window.location.href,
+        };
+        window.history.replaceState({}, document.title, window.location.pathname);
+        await resolveNotificationPayload(urlPayload);
+      }
+
+      // 3. Check durable Cache Storage route saved by Service Worker
+      if ('caches' in window) {
+        try {
+          const cache = await caches.open('notification-route');
+          const response = await cache.match('/target-route');
+          if (response) {
+            const data = await response.json();
+            await cache.delete('/target-route');
+
+            const isFresh = !data?.timestamp || Date.now() - Number(data.timestamp) < 10 * 60 * 1000;
+            if (isFresh && data) {
+              await resolveNotificationPayload(data);
+            }
+          }
+        } catch (err) {
+          console.warn('Error checking stored notification route:', err);
+        }
+      }
+    });
 
   useEffect(() => {
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        checkUrlParamsAndRoute();
-        checkNotificationRouteAndNavigate();
+        processPendingRoutes();
       }
     };
+    const handleFocusOrShow = () => {
+      processPendingRoutes();
+    };
+
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibility);
     }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleFocusOrShow);
+      window.addEventListener('pageshow', handleFocusOrShow);
+    }
     if (session?.user?.id) {
-      checkUrlParamsAndRoute();
-      checkNotificationRouteAndNavigate();
+      processPendingRoutes();
     }
     return () => {
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibility);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleFocusOrShow);
+        window.removeEventListener('pageshow', handleFocusOrShow);
       }
     };
   }, [session?.user?.id]);
 
   useEffect(() => {
     if ('serviceWorker' in navigator) {
-      const handleMessage = async (event: MessageEvent) => {
+      const handleMessage = (event: MessageEvent) => {
         if (event.data === 'PING_VISIBILITY' && event.ports[0]) {
           if (document.visibilityState === 'visible') {
             event.ports[0].postMessage('VISIBLE');
           }
+          return;
         }
         if (event.data && event.data.type === 'OPEN_CHAT') {
-          const senderId = event.data.senderId || event.data.sender_id;
-          const groupChatId = event.data.groupChatId || event.data.group_chat_id;
-          const targetUrl = event.data.url;
-          
-          if (typeof window !== 'undefined' && 'caches' in window) {
-            caches.open('notification-route').then(c => c.delete('/target-route')).catch(() => {});
-          }
-          
-          let activityId = null;
-          if (targetUrl) {
-            try {
-              const parsed = new URL(targetUrl);
-              activityId = parsed.searchParams.get('activity_id');
-            } catch(e) {}
-          }
-          
-          if (activityId) {
-            setActiveTab('feed');
-            setIsFeedInboxOpen(true);
-            setTimeout(() => {
-              window.dispatchEvent(new CustomEvent('openActivityId', { detail: { activityId } }));
-            }, 500);
+          if (!sessionUserIdRef.current) {
+            pendingSwMessageRef.current = event.data;
             return;
           }
-          
-          if (groupChatId) {
-             const { data: groupChat } = await supabase.from('group_chats').select('*').eq('id', groupChatId).single();
-             if (groupChat) {
-               const alreadyOpen = (window as any).currentChatUserId === groupChat.id;
-               setFloatingAvatar(null);
-               setInitialActiveChat({
-                 id: groupChat.id,
-                 username: groupChat.name || 'Group',
-                 full_name: groupChat.name || 'Group',
-                 avatar_url: groupChat.avatar_url || null,
-                 isGroup: true
-               } as any);
-               setViewingProfileId(null);
-               setActiveTab('chat');
-               if (alreadyOpen) {
-                 setTimeout(() => {
-                   window.dispatchEvent(new CustomEvent('refreshActiveChat', { detail: { chatId: groupChat.id } }));
-                 }, 50);
-               }
-             }
-          } else if (senderId) {
-            const { data: senderProfile } = await supabase.from('profiles').select('*').eq('id', senderId).single();
-            if (senderProfile) {
-               const alreadyOpen = (window as any).currentChatUserId === senderProfile.id;
-               setFloatingAvatar(null);
-               setInitialActiveChat(senderProfile);
-               setViewingProfileId(null);
-               setActiveTab('chat');
-               if (alreadyOpen) {
-                 setTimeout(() => {
-                   window.dispatchEvent(new CustomEvent('refreshActiveChat', { detail: { chatId: senderProfile.id } }));
-                 }, 50);
-               }
-            } else {
-               const { data: groupChat } = await supabase.from('group_chats').select('*').eq('id', senderId).single();
-               if (groupChat) {
-                 const alreadyOpen = (window as any).currentChatUserId === groupChat.id;
-                 setFloatingAvatar(null);
-                 setInitialActiveChat({
-                   id: groupChat.id,
-                   username: groupChat.name || 'Group',
-                   full_name: groupChat.name || 'Group',
-                   avatar_url: groupChat.avatar_url || null,
-                   isGroup: true
-                 } as any);
-                 setViewingProfileId(null);
-                 setActiveTab('chat');
-                 if (alreadyOpen) {
-                   setTimeout(() => {
-                     window.dispatchEvent(new CustomEvent('refreshActiveChat', { detail: { chatId: groupChat.id } }));
-                   }, 50);
-                 }
-               }
+          enqueueNavigation(async () => {
+            if (typeof window !== 'undefined' && 'caches' in window) {
+              await caches.open('notification-route').then(c => c.delete('/target-route')).catch(() => {});
             }
-          }
+            await resolveNotificationPayload(event.data);
+          });
+          return;
         }
         if (event.data && event.data.type === 'OPEN_CALL') {
           if (typeof window !== 'undefined' && 'caches' in window) {
@@ -722,13 +788,13 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
           return;
         }
         if (event.data && event.data.type === 'OPEN_REQUESTS') {
-           setActiveTab('profile');
-           setTimeout(() => {
-             window.dispatchEvent(new CustomEvent('openRequestsUI'));
-           }, 100);
+          setActiveTab('profile');
+          setTimeout(() => {
+            window.dispatchEvent(new CustomEvent('openRequestsUI'));
+          }, 100);
         }
       };
-      
+
       navigator.serviceWorker.addEventListener('message', handleMessage);
       return () => navigator.serviceWorker.removeEventListener('message', handleMessage);
     }
