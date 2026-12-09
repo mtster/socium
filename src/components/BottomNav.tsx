@@ -18,6 +18,7 @@ interface BottomNavProps {
 
 const BottomNav = ({ activeTab, setActiveTab, unreadCount = 0, floatingAvatar, setFloatingAvatar, showFirstTimeChatDot = false, activeVibeInitiatorProfile, onClearVibeBubble }: BottomNavProps) => {
   const { pendingRequestsCount, hasUnseenRequest, feedUnseenCount } = useStore();
+  const lastPointerNavRef = React.useRef<{ tabId: string; at: number } | null>(null);
 
   const tabs = [
     { id: 'feed', icon: Home, label: 'Feed' },
@@ -26,8 +27,18 @@ const BottomNav = ({ activeTab, setActiveTab, unreadCount = 0, floatingAvatar, s
     { id: 'profile', icon: User, label: 'Profile' },
   ];
 
+  const activateTab = (tabId: string) => {
+    if (activeTab === tabId) {
+      window.dispatchEvent(new CustomEvent('resetTab', { detail: { tabId } }));
+    }
+    if (tabId === 'chat' && setFloatingAvatar) {
+      setFloatingAvatar(null);
+    }
+    setActiveTab(tabId);
+  };
+
   return (
-    <nav className="shrink-0 bg-black/90 border-t border-white/10 glass pb-safe relative z-40 [touch-action:none] select-none [-webkit-touch-callout:none] [-webkit-user-select:none]">
+    <nav className="shrink-0 bg-black/90 border-t border-white/10 glass pb-safe relative z-40 [touch-action:manipulation] select-none [-webkit-touch-callout:none] [-webkit-user-select:none]">
       <div className="h-[60px] flex items-center justify-around w-full relative select-none [-webkit-touch-callout:none] [-webkit-user-select:none]">
         {tabs.map((tab) => {
           const Icon = tab.icon;
@@ -36,17 +47,22 @@ const BottomNav = ({ activeTab, setActiveTab, unreadCount = 0, floatingAvatar, s
           return (
             <button
               key={tab.id}
+              type="button"
+              onPointerDown={(e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                lastPointerNavRef.current = { tabId: tab.id, at: performance.now() };
+                activateTab(tab.id);
+              }}
               onClick={() => {
-                if (isActive) {
-                  window.dispatchEvent(new CustomEvent('resetTab', { detail: { tabId: tab.id } }));
+                const recent = lastPointerNavRef.current;
+                if (recent && recent.tabId === tab.id && performance.now() - recent.at < 600) {
+                  lastPointerNavRef.current = null;
+                  return;
                 }
-                if (tab.id === 'chat' && setFloatingAvatar) {
-                  setFloatingAvatar(null);
-                }
-                setActiveTab(tab.id);
+                activateTab(tab.id);
               }}
               className={cn(
-                "flex flex-col items-center justify-center w-full h-full transition-all duration-300 relative select-none [-webkit-touch-callout:none] [-webkit-user-select:none]",
+                "flex flex-col items-center justify-center w-full h-full transition-colors duration-100 relative select-none [touch-action:manipulation] [-webkit-touch-callout:none] [-webkit-user-select:none]",
                 isActive ? "text-white" : "text-white/40"
               )}
             >
@@ -69,6 +85,7 @@ const BottomNav = ({ activeTab, setActiveTab, unreadCount = 0, floatingAvatar, s
                       animate={{ opacity: 1, y: -45, scale: 1 }}
                       exit={{ opacity: 0, scale: 0.5, y: -20 }}
                       className="absolute z-50 rounded-full border-2 border-black overflow-hidden bg-black/50 shadow-2xl w-10 h-10 flex items-center justify-center cursor-pointer"
+                      onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (onClearVibeBubble) onClearVibeBubble();
@@ -88,6 +105,7 @@ const BottomNav = ({ activeTab, setActiveTab, unreadCount = 0, floatingAvatar, s
                       animate={{ opacity: 1, y: -45, scale: 1 }}
                       exit={{ opacity: 0, scale: 0.5, y: -20 }}
                       className="absolute z-50 rounded-full border-2 border-black overflow-hidden bg-black/50 shadow-2xl w-10 h-10 flex items-center justify-center"
+                      onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (setFloatingAvatar) setFloatingAvatar(null);

@@ -14,6 +14,7 @@ import { Search, X } from 'lucide-react';
 
 const SEARCH_INITIAL_LIMIT = 12;
 const SEARCH_NEXT_LIMIT = 8;
+const playedInitialChatWaveUsers = new Set<string>();
 
 interface ChatProps {
   currentUserId: string;
@@ -25,7 +26,7 @@ interface ChatProps {
 
 export default function Chat({ currentUserId, initialActiveChat, onCloseChat, onActiveChatChange, onChatStateChange }: ChatProps) {
   const prefersReducedMotion = useReducedMotion();
-  const seenRowKeysRef = useRef<Set<string>>(new Set());
+  const shouldPlayFirstLoadWaveRef = useRef(!playedInitialChatWaveUsers.has(currentUserId));
   const { 
     chats, 
     loading, 
@@ -259,12 +260,14 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
   const displayedChats = isSearchMode ? searchResults : chats;
   const activeListLoading = isSearchMode ? searching : loading;
   const rowPrefix = isSearchMode ? 's' : 'b';
-  const isInitialChatBatch = seenRowKeysRef.current.size === 0;
-  let newChatRowCounter = 0;
+  const playFirstLoadWave = !isSearchMode && !activeListLoading && shouldPlayFirstLoadWaveRef.current && displayedChats.length > 0;
 
   useLayoutEffect(() => {
-    seenRowKeysRef.current = new Set(displayedChats.map(c => `${rowPrefix}-${c.id}`));
-  }, [displayedChats, rowPrefix]);
+    if (!isSearchMode && !activeListLoading && chats.length > 0) {
+      playedInitialChatWaveUsers.add(currentUserId);
+      shouldPlayFirstLoadWaveRef.current = false;
+    }
+  }, [isSearchMode, activeListLoading, chats.length, currentUserId]);
 
   return (
     <div className="flex flex-col h-full bg-black overflow-hidden relative">
@@ -328,16 +331,12 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
               No chats found
             </motion.div>
           ) : (
-            displayedChats.map(rawChat => {
+            displayedChats.map((rawChat, idx) => {
               const latestCached = chats.find(x => x.id === rawChat.id);
               const c = latestCached || rawChat;
               const isUnread = inboxStates?.[c.id] === false || (inboxStates?.[c.id] === undefined && c.unreadCount !== undefined && c.unreadCount > 0);
               const rowKey = `${rowPrefix}-${c.id}`;
-              const isNewRow = !seenRowKeysRef.current.has(rowKey);
-              const waveIdx = isNewRow ? newChatRowCounter++ : -1;
-              const rowDelay = isNewRow
-                ? (isInitialChatBatch ? 0.03 : 0) + Math.min(waveIdx, 11) * 0.036
-                : undefined;
+              const rowDelay = playFirstLoadWave ? 0.03 + Math.min(idx, 11) * 0.036 : undefined;
               return (
               <motion.button 
                 key={rowKey}

@@ -211,26 +211,90 @@ export default function App() {
   const feedX = useTransform(feedProgress, (v) => `${v}%`);
   const feedAnimControlsRef = useRef<ReturnType<typeof animate> | null>(null);
 
+  const chatProgress = useMotionValue(0);
+  const chatX = useTransform(chatProgress, (v) => `${v}%`);
+  const chatAnimControlsRef = useRef<ReturnType<typeof animate> | null>(null);
+
+  const profileProgress = useMotionValue(0);
+  const profileX = useTransform(profileProgress, (v) => `${v}%`);
+  const profileAnimControlsRef = useRef<ReturnType<typeof animate> | null>(null);
+
+  const [hasMountedChat, setHasMountedChat] = useState(() => activeTab === 'chat');
+  const [hasMountedProfile, setHasMountedProfile] = useState(() => activeTab === 'profile');
+  const [outgoingTab, setOutgoingTab] = useState<string | null>(null);
+  const outgoingClearTimerRef = useRef<number | null>(null);
+  const lastRenderedMainTabRef = useRef<string>(activeTab);
+
+  useEffect(() => {
+    if (activeTab === 'chat' && !hasMountedChat) setHasMountedChat(true);
+    if (activeTab === 'profile' && !hasMountedProfile) setHasMountedProfile(true);
+  }, [activeTab, hasMountedChat, hasMountedProfile]);
+
+  const shouldRenderChat = hasMountedChat || activeTab === 'chat';
+  const shouldRenderProfile = hasMountedProfile || activeTab === 'profile';
+
   useLayoutEffect(() => {
-    if (activeTab === 'feed') {
-      const prev = previousTabRef.current;
-      if (prev === 'chat' || prev === 'profile') {
-        feedAnimControlsRef.current?.stop();
-        feedProgress.set(-100);
-        feedAnimControlsRef.current = animate(feedProgress, 0, {
+    const prev = lastRenderedMainTabRef.current;
+    if (prev === activeTab) return;
+    lastRenderedMainTabRef.current = activeTab;
+
+    if (outgoingClearTimerRef.current) {
+      window.clearTimeout(outgoingClearTimerRef.current);
+      outgoingClearTimerRef.current = null;
+    }
+
+    const getProgressForTab = (t: string) =>
+      t === 'feed' ? feedProgress : t === 'chat' ? chatProgress : t === 'profile' ? profileProgress : null;
+    const getAnimRefForTab = (t: string) =>
+      t === 'feed' ? feedAnimControlsRef : t === 'chat' ? chatAnimControlsRef : t === 'profile' ? profileAnimControlsRef : null;
+
+    if (activeTab === 'create') {
+      setOutgoingTab(prev !== 'create' ? prev : null);
+      return;
+    }
+
+    const fromTab = prev === 'create' ? null : prev;
+    setOutgoingTab(fromTab);
+
+    if (fromTab) {
+      getAnimRefForTab(fromTab)?.current?.stop();
+      getProgressForTab(fromTab)?.set(0);
+    }
+
+    const targetProgress = getProgressForTab(activeTab);
+    const targetAnimRef = getAnimRefForTab(activeTab);
+
+    if (targetProgress && targetAnimRef) {
+      targetAnimRef.current?.stop();
+      if (prev === 'create') {
+        targetProgress.set(0);
+      } else {
+        const prevW = tabWeights[prev] ?? 0;
+        const nextW = tabWeights[activeTab] ?? 0;
+        targetProgress.set(nextW > prevW ? 100 : -100);
+        targetAnimRef.current = animate(targetProgress, 0, {
           type: 'tween',
-          duration: 0.28,
+          duration: 0.25,
           ease: [0.22, 1, 0.36, 1],
         });
-      } else {
-        feedAnimControlsRef.current?.stop();
-        feedProgress.set(0);
       }
-    } else {
-      feedAnimControlsRef.current?.stop();
-      feedProgress.set(0);
+    }
+
+    if (fromTab) {
+      outgoingClearTimerRef.current = window.setTimeout(() => {
+        setOutgoingTab(null);
+        outgoingClearTimerRef.current = null;
+      }, 260);
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    return () => {
+      if (outgoingClearTimerRef.current) {
+        window.clearTimeout(outgoingClearTimerRef.current);
+      }
+    };
+  }, []);
 
   // 4. Initial session bootstrap + feed prefetch sync
   useEffect(() => {
@@ -532,79 +596,82 @@ export default function App() {
             }}
             aria-hidden={activeTab !== 'feed'}
             className={`absolute inset-0 overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-black ${
-              activeTab === 'feed' ? 'pointer-events-auto' : 'pointer-events-none'
+              activeTab === 'feed'
+                ? 'pointer-events-auto visible'
+                : outgoingTab === 'feed'
+                ? 'pointer-events-none visible'
+                : 'pointer-events-none invisible'
             }`}
           >
             <Feed currentUserId={session.user.id} onUserClick={handleUserClick} activeTab={activeTab} />
           </motion.div>
 
-          <AnimatePresence mode="sync">
-             {activeTab === 'profile' && (
-               <motion.div 
-                 key="profile"
-                 data-tab="profile"
-                 style={{ zIndex: tabZIndices.profile }}
-                 initial={isFromCreate ? false : { x: isMovingRight ? '100%' : '-100%', opacity: 1 }} 
-                 animate={{ x: 0, opacity: 1 }} 
-                 exit={{ opacity: 0.999, transition: { duration: 0.3, ease: 'linear' } }} 
-                 transition={{ type: 'tween', duration: 0.28, ease: [0.22, 1, 0.36, 1] }} 
-                 className={`absolute inset-0 overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-black ${
-                   activeTab === 'profile' ? 'pointer-events-auto' : 'pointer-events-none'
-                 }`}
-               >
-                 {profile ? (
-                   <React.Fragment key={`own-${profile.id}`}>
-                     <ProfileView 
-                       profile={profile} 
-                       posts={userPosts} 
-                     isOwnProfile={true}
-                     currentUserId={session.user.id}
-                     onUserClick={handleUserClick}
-                     onDeletePost={handleDeletePost}
-                     onLikePost={handleLikeProfilePost}
-                     onRefetch={() => { fetchUserPosts(session.user.id, session.user.id, true); }}
-                     hasMorePosts={hasMoreUserPosts}
-                     isLoadingMorePosts={isFetchingMoreUserPosts}
-                     onLoadMorePosts={() => fetchMoreUserPosts(session.user.id, session.user.id)}
-                   />
-                   </React.Fragment>
-                 ) : (
-                   <div className="relative min-h-full">
-                      <div className="feed-breathing-loader" role="status" aria-label="Loading profile">
-                        <div className="feed-breathing-halo" />
-                        <div className="feed-breathing-crest" />
-                        <div className="feed-breathing-edge" />
-                      </div>
-                   </div>
-                 )}
-               </motion.div>
-             )}
+          {shouldRenderProfile && (
+            <motion.div
+              data-tab="profile"
+              style={{ x: profileX, zIndex: tabZIndices.profile }}
+              aria-hidden={activeTab !== 'profile'}
+              className={`absolute inset-0 overflow-y-auto overflow-x-hidden [-webkit-overflow-scrolling:touch] bg-black ${
+                activeTab === 'profile'
+                  ? 'pointer-events-auto visible'
+                  : outgoingTab === 'profile'
+                  ? 'pointer-events-none visible'
+                  : 'pointer-events-none invisible'
+              }`}
+            >
+              {profile ? (
+                <React.Fragment key={`own-${profile.id}`}>
+                  <ProfileView 
+                    profile={profile} 
+                    posts={userPosts} 
+                    isOwnProfile={true}
+                    currentUserId={session.user.id}
+                    onUserClick={handleUserClick}
+                    onDeletePost={handleDeletePost}
+                    onLikePost={handleLikeProfilePost}
+                    onRefetch={() => { fetchUserPosts(session.user.id, session.user.id, true); }}
+                    hasMorePosts={hasMoreUserPosts}
+                    isLoadingMorePosts={isFetchingMoreUserPosts}
+                    onLoadMorePosts={() => fetchMoreUserPosts(session.user.id, session.user.id)}
+                  />
+                </React.Fragment>
+              ) : (
+                <div className="relative min-h-full">
+                  <div className="feed-breathing-loader" role="status" aria-label="Loading profile">
+                    <div className="feed-breathing-halo" />
+                    <div className="feed-breathing-crest" />
+                    <div className="feed-breathing-edge" />
+                  </div>
+                </div>
+              )}
+            </motion.div>
+          )}
 
-             {activeTab === 'chat' && (
-               <motion.div 
-                 key="chat" 
-                 style={{ zIndex: tabZIndices.chat }}
-                 initial={isFromCreate ? false : { x: isMovingRight ? '100%' : '-100%', opacity: 1 }} 
-                 animate={{ x: 0, opacity: 1 }} 
-                 exit={{ opacity: 0.999, transition: { duration: 0.3, ease: 'linear' } }} 
-                 transition={{ type: 'tween', duration: 0.28, ease: [0.22, 1, 0.36, 1] }} 
-                 className={`absolute inset-0 flex flex-col bg-black ${
-                   activeTab === 'chat' ? 'pointer-events-auto' : 'pointer-events-none'
-                 }`}
-               >
-                 <Chat 
-                   currentUserId={session.user.id} 
-                   initialActiveChat={initialActiveChat}
-                   onCloseChat={() => {
-                     setInitialActiveChat(null);
-                     syncChatUrl(null);
-                   }}
-                   onActiveChatChange={(chat) => syncChatUrl(chat, 'push')}
-                   onChatStateChange={setIsChatRoomOpen}
-                 />
-               </motion.div>
-             )}
-          </AnimatePresence>
+          {shouldRenderChat && (
+            <motion.div
+              data-tab="chat"
+              style={{ x: chatX, zIndex: tabZIndices.chat }}
+              aria-hidden={activeTab !== 'chat'}
+              className={`absolute inset-0 flex flex-col bg-black ${
+                activeTab === 'chat'
+                  ? 'pointer-events-auto visible'
+                  : outgoingTab === 'chat'
+                  ? 'pointer-events-none visible'
+                  : 'pointer-events-none invisible'
+              }`}
+            >
+              <Chat 
+                currentUserId={session.user.id} 
+                initialActiveChat={initialActiveChat}
+                onCloseChat={() => {
+                  setInitialActiveChat(null);
+                  syncChatUrl(null);
+                }}
+                onActiveChatChange={(chat) => syncChatUrl(chat, 'push')}
+                onChatStateChange={setIsChatRoomOpen}
+              />
+            </motion.div>
+          )}
         </div>
 
         <AnimatePresence>

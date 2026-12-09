@@ -62,12 +62,10 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
   onLoadMorePostsRef.current = onLoadMorePosts;
 
   const seenPostIdsRef = useRef<Set<string>>(new Set());
-  const seenConnIdsRef = useRef<Set<string>>(new Set());
   const prevProfileIdRef = useRef<string | undefined>(profile?.id);
   if (prevProfileIdRef.current !== profile?.id) {
     prevProfileIdRef.current = profile?.id;
     seenPostIdsRef.current = new Set();
-    seenConnIdsRef.current = new Set();
   }
   
   const isHumorBot = profile?.id === '00000000-0000-0000-0000-000000000001';
@@ -521,15 +519,10 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
 
   const displayedPosts = isOwnProfile ? userPosts : posts;
   const isInitialPostsWave = seenPostIdsRef.current.size === 0;
-  const isInitialConnsWave = seenConnIdsRef.current.size === 0;
 
   useLayoutEffect(() => {
     displayedPosts.forEach((p) => seenPostIdsRef.current.add(p.id));
   }, [displayedPosts]);
-
-  useLayoutEffect(() => {
-    connections.forEach((c) => seenConnIdsRef.current.add(c.id));
-  }, [connections]);
 
   const WAVE_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
   const hasActionButtonsTier = !isOwnProfile && !isHumorBot;
@@ -541,7 +534,6 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
   const dividerDelay = isHumorBot ? 0.15 : connsStripDelay + 0.055;
   const basePostsDelay = dividerDelay + 0.035;
 
-  let newConnWaveCounter = 0;
   let newPostWaveCounter = 0;
 
   return (
@@ -913,7 +905,10 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
           </motion.div>
           
           {connections.length > 0 ? (
-            <div
+            <motion.div
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.38, delay: connsStripDelay, ease: WAVE_EASE }}
               onScroll={(e) => {
                 const el = e.currentTarget;
                 if (el.scrollLeft > 20 && el.scrollWidth - el.scrollLeft - el.clientWidth < 120 && hasMoreConnections && !isLoadingMoreConnections) {
@@ -923,21 +918,9 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
               className="flex space-x-4 overflow-x-auto pb-1 px-2 -mx-4 no-scrollbar"
             >
               <div className="w-2 shrink-0"></div>
-              {connections.map((conn) => {
-                const isNewConn = !seenConnIdsRef.current.has(conn.id);
-                const connWaveIdx = isNewConn ? newConnWaveCounter++ : -1;
-                const connDelay = isNewConn
-                  ? isInitialConnsWave
-                    ? connsStripDelay + Math.min(connWaveIdx, 9) * 0.024
-                    : Math.min(connWaveIdx, 6) * 0.024
-                  : undefined;
-
-                return (
-                <motion.div 
+              {connections.map((conn) => (
+                <div 
                   key={conn.id}
-                  initial={prefersReducedMotion || connDelay === undefined ? false : { opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={connDelay !== undefined ? { duration: 0.36, delay: connDelay, ease: WAVE_EASE } : undefined}
                   className="flex flex-col items-center shrink-0 w-16 cursor-pointer active:opacity-70 transition-opacity"
                   onClick={() => onUserClick?.(conn.id)}
                 >
@@ -951,16 +934,15 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
                     )}
                   </div>
                   <p className="text-xs text-white/70 text-center truncate w-full">{stripEmail(conn.full_name || conn.username)}</p>
-                </motion.div>
-                );
-              })}
+                </div>
+              ))}
               {isLoadingMoreConnections && (
                 <div className="flex items-center justify-center shrink-0 w-10 h-14">
                   <div className="w-4 h-4 border-2 border-white/20 border-t-white rounded-full animate-spin" />
                 </div>
               )}
               <div className="w-2 shrink-0"></div>
-            </div>
+            </motion.div>
           ) : (
              <motion.div
                initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
