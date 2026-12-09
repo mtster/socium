@@ -288,13 +288,28 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
         <div 
           ref={scrollRef} 
           onScroll={handleScroll}
-          className="flex-1 overflow-y-auto [-webkit-overflow-scrolling:touch]"
+          className="flex-1 overflow-y-auto relative [-webkit-overflow-scrolling:touch]"
         >
-          {activeListLoading && displayedChats.length === 0 ? (
-            <div className="flex justify-center py-8">
-              <div className="w-5 h-5 border-2 border-white/20 border-t-white rounded-full animate-spin" />
-            </div>
-          ) : !activeListLoading && displayedChats.length === 0 ? (
+          <AnimatePresence>
+            {activeListLoading && (
+              <motion.div
+                key="chat-breathing-loader"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.35, ease: 'easeOut' }}
+                className="feed-breathing-loader"
+                role="status"
+                aria-label="Loading chats"
+              >
+                <div className="feed-breathing-halo" />
+                <div className="feed-breathing-crest" />
+                <div className="feed-breathing-edge" />
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {!activeListLoading && displayedChats.length === 0 ? (
             <div className="p-8 text-center text-white/40 text-sm">No chats found</div>
           ) : (
             displayedChats.map(rawChat => {

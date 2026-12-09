@@ -30,6 +30,7 @@ interface PostCardProps {
   onDelete?: (id: string) => void;
   onUserClick?: (userId: string) => void;
   onRefetch?: () => void;
+  disableMountAnimation?: boolean;
 }
 
 
@@ -66,7 +67,7 @@ async function fetchLikesPage(postId: string, from: number, to: number) {
     .range(from, to);
 }
 
-export default function PostCard({ post, currentUserId, onLike, onDelete, onUserClick, onRefetch }: PostCardProps) {
+export default function PostCard({ post, currentUserId, onLike, onDelete, onUserClick, onRefetch, disableMountAnimation = false }: PostCardProps) {
   const { setSharePost } = useStore();
   const [showMenu, setShowMenu] = useState(false);
   const [showComments, setShowComments] = useState(false);
@@ -247,7 +248,7 @@ export default function PostCard({ post, currentUserId, onLike, onDelete, onUser
     <>
       <motion.div 
         id={`post-card-${post.id}`}
-        initial={{ opacity: 0, y: 20 }}
+        initial={disableMountAnimation ? false : { opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
         className="bg-black relative py-6"
       >
@@ -352,7 +353,7 @@ export default function PostCard({ post, currentUserId, onLike, onDelete, onUser
       />
 
       {/* Interactions */}
-      <div className="px-4 py-1">
+      <div className="px-4 pt-1 pb-0">
         <div className="flex items-center space-x-2.5">
           <div className="relative">
             <button 

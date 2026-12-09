@@ -4,6 +4,7 @@ import { Profile, Post } from '../types';
 import { useStore } from '../store/useStore';
 import { isPostVisibleToUser } from '../lib/visibility';
 import { ensureServiceWorkerRegistration } from '../lib/firebase';
+import { primeProfileConnectionsCache, PreloadedConnectionsInput } from '../components/profile/useConnections';
 
 const cleanRouteId = (val: any): string => {
   if (val === null || val === undefined) return '';
@@ -216,6 +217,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     cursorCreatedAt: string | null;
     isConnection: boolean;
     isLoadingMore?: boolean;
+    preloadedConnections?: PreloadedConnectionsInput;
   } | null>(null);
   const isFetchingMoreOtherRef = useRef(false);
   const [initialActiveChat, setInitialActiveChatState] = useState<any | null>(null);
@@ -363,7 +365,11 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
         .eq('user_id', userId)
         .maybeSingle();
 
-    const [profileRes, postsRes, connRes, oldTargetRes] = await Promise.all([
+    const INITIAL_CONNS_LIMIT = 10;
+    const isHumorBotProfile = userId === '00000000-0000-0000-0000-000000000001';
+    const isRelApplicable = Boolean(currentUserId && currentUserId !== userId && !isHumorBotProfile);
+
+    const [profileRes, postsRes, connRes, relRes, connsPreviewRes, oldTargetRes] = await Promise.all([
       supabase.from('profiles').select('*').eq('id', userId).single(),
       initialQuery.order('created_at', { ascending: false }).limit(PROFILE_POSTS_PAGE_SIZE),
       needsConnCheck
@@ -374,8 +380,26 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
             .eq('connection_id', currentUserId)
             .maybeSingle()
         : Promise.resolve({ data: { connection_id: userId } }),
+      isRelApplicable && userId !== ADMIN_ID
+        ? supabase
+            .from('connection_requests')
+            .select('*')
+            .or(`and(requester_id.eq.${currentUserId},receiver_id.eq.${userId}),and(requester_id.eq.${userId},receiver_id.eq.${currentUserId})`)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      !isHumorBotProfile
+        ? supabase
+            .from('connections')
+            .select('connection_id, profiles!connection_id(id, full_name, username, avatar_url)', { count: 'exact' })
+            .eq('user_id', userId)
+            .neq('connection_id', userId)
+            .order('created_at', { ascending: false })
+            .range(0, INITIAL_CONNS_LIMIT - 1)
+        : Promise.resolve({ data: [], count: 0 }),
       isKnownOlderThanWeek ? fetchSingleTargetPost() : Promise.resolve({ data: null })
     ]);
+
+    if (viewingProfileIdRef.current !== userId) return;
 
     const { data: pData, error } = profileRes;
     if (error || !pData) {
@@ -410,6 +434,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
 
     if (finalPosts.length === 0 && hasMorePosts && cursorCreatedAt) {
       const nextPage = await fetchFilteredProfilePostsPage(userId, currentUserId, isConnection, cursorCreatedAt);
+      if (viewingProfileIdRef.current !== userId) return;
       finalPosts = nextPage.posts;
       hasMorePosts = nextPage.hasMorePosts;
       cursorCreatedAt = nextPage.cursorCreatedAt;
@@ -479,13 +504,56 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       }
     }
 
+    if (viewingProfileIdRef.current !== userId) return;
+
+    // Resolve connectionStatus & initial 10 connections from the single parallel wave
+    let resolvedConnStatus: string | null = null;
+    let resolvedConnId: string | null = null;
+    if (isRelApplicable) {
+      const rel = relRes?.data;
+      if (userId === ADMIN_ID) {
+        resolvedConnStatus = 'accepted';
+      } else if (!rel) {
+        resolvedConnStatus = 'none';
+      } else {
+        resolvedConnId = rel.id;
+        if (rel.status === 'accepted') {
+          resolvedConnStatus = 'accepted';
+        } else if (rel.status === 'pending') {
+          resolvedConnStatus = rel.requester_id === currentUserId ? 'pending_sent' : 'pending_received';
+        } else {
+          resolvedConnStatus = 'none';
+        }
+      }
+    }
+
+    const rawConns = connsPreviewRes?.data || [];
+    const connList = rawConns.map((c: any) => c.profiles).filter(Boolean);
+    const connTotal = typeof (connsPreviewRes as any)?.count === 'number'
+      ? (connsPreviewRes as any).count
+      : connList.length;
+    const connOffset = rawConns.length;
+    const connHasMore = connOffset === INITIAL_CONNS_LIMIT && connOffset < connTotal;
+
+    const preloadedConnections: PreloadedConnectionsInput = {
+      items: connList,
+      totalCount: connTotal,
+      hasMore: connHasMore,
+      offset: connOffset,
+      connectionStatus: resolvedConnStatus,
+      connectionId: resolvedConnId,
+    };
+
+    primeProfileConnectionsCache(userId, currentUserId, preloadedConnections);
+
     setViewingProfileData({
       profile: pData,
       posts: finalPosts,
       hasMorePosts,
       cursorCreatedAt,
       isConnection,
-      isLoadingMore: false
+      isLoadingMore: false,
+      preloadedConnections,
     });
   };
 

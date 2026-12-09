@@ -567,9 +567,12 @@ export default function App() {
                      onLoadMorePosts={() => fetchMoreUserPosts(session.user.id, session.user.id)}
                    />
                  ) : (
-                   <div className="flex flex-col items-center justify-center pt-40 px-4 text-center">
-                      <div className="w-8 h-8 border-2 border-white/20 border-t-white rounded-full animate-spin mb-4" />
-                      <p className="text-white/50 text-sm">Building profile...</p>
+                   <div className="relative min-h-full">
+                      <div className="feed-breathing-loader" role="status" aria-label="Loading profile">
+                        <div className="feed-breathing-halo" />
+                        <div className="feed-breathing-crest" />
+                        <div className="feed-breathing-edge" />
+                      </div>
                    </div>
                  )}
                </motion.div>
@@ -641,56 +644,82 @@ export default function App() {
                    >
                      <ArrowLeft size={24} />
                    </button>
-                   <span className="text-xl font-bold tracking-tight">
-                     {viewingProfileData?.profile?.full_name || viewingProfileData?.profile?.username || 'Profile'}
-                   </span>
+                   {viewingProfileData?.profile ? (
+                     <motion.span
+                       key={viewingProfileData.profile.id}
+                       initial={{ opacity: 0 }}
+                       animate={{ opacity: 1 }}
+                       transition={{ duration: 0.2, ease: 'easeOut' }}
+                       className="text-xl font-bold tracking-tight truncate"
+                     >
+                       {(() => {
+                         const rawName = viewingProfileData.profile.full_name || viewingProfileData.profile.username || '';
+                         if (rawName.includes('@')) {
+                           const parts = rawName.split('@');
+                           if (parts[1] && parts[1].includes('.')) return parts[0];
+                         }
+                         return rawName || 'Profile';
+                       })()}
+                     </motion.span>
+                   ) : null}
                  </div>
                </div>
                
                {viewingProfileData ? (
-                 <ProfileView 
-                   profile={viewingProfileData.profile} 
-                   posts={viewingProfileData.posts} 
-                   isOwnProfile={viewingProfileData.profile.id === session.user.id}
-                   currentUserId={session.user.id}
-                   onUserClick={handleUserClick}
-                   onDeletePost={handleDeletePost}
-                   onLikePost={async (id, isLiked) => {
-                     setViewingProfileData(prev => {
-                       if (!prev) return prev;
-                       return {
-                         ...prev,
-                         posts: prev.posts.map(p => {
-                           if (p.id === id) {
-                             return { ...p, has_liked: !isLiked, likes_count: Math.max(0, (p.likes_count || 0) + (isLiked ? -1 : 1)) };
-                           }
-                           return p;
-                         })
-                       };
-                     });
-                     try {
-                       if (isLiked) {
-                         await supabase.from('likes').delete().eq('post_id', id).eq('user_id', session.user.id);
-                         await supabase.from('feed_activity').delete().eq('post_id', id).eq('initiator_id', session.user.id).eq('activity_type', 'like');
-                       } else {
-                         await supabase.from('likes').insert({ post_id: id, user_id: session.user.id });
-                         await logFeedActivity({
-                           activityType: 'like',
-                           initiatorId: session.user.id,
-                           postId: id
-                         });
-                       }
-                     } catch(e) {}
-                   }}
-                   onRefetch={() => handleUserClick(viewingProfileData.profile.id)}
-                   hasMorePosts={viewingProfileData.hasMorePosts}
-                   isLoadingMorePosts={viewingProfileData.isLoadingMore}
-                   onLoadMorePosts={loadMoreOtherProfilePosts}
-                 />
+                 <motion.div
+                   key={`loaded-${viewingProfileData.profile.id}`}
+                   initial={{ opacity: 0, y: 10 }}
+                   animate={{ opacity: 1, y: 0 }}
+                   transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                 >
+                   <ProfileView 
+                     profile={viewingProfileData.profile} 
+                     posts={viewingProfileData.posts} 
+                     isOwnProfile={viewingProfileData.profile.id === session.user.id}
+                     currentUserId={session.user.id}
+                     onUserClick={handleUserClick}
+                     onDeletePost={handleDeletePost}
+                     onLikePost={async (id, isLiked) => {
+                       setViewingProfileData(prev => {
+                         if (!prev) return prev;
+                         return {
+                           ...prev,
+                           posts: prev.posts.map(p => {
+                             if (p.id === id) {
+                               return { ...p, has_liked: !isLiked, likes_count: Math.max(0, (p.likes_count || 0) + (isLiked ? -1 : 1)) };
+                             }
+                             return p;
+                           })
+                         };
+                       });
+                       try {
+                         if (isLiked) {
+                           await supabase.from('likes').delete().eq('post_id', id).eq('user_id', session.user.id);
+                           await supabase.from('feed_activity').delete().eq('post_id', id).eq('initiator_id', session.user.id).eq('activity_type', 'like');
+                         } else {
+                           await supabase.from('likes').insert({ post_id: id, user_id: session.user.id });
+                           await logFeedActivity({
+                             activityType: 'like',
+                             initiatorId: session.user.id,
+                             postId: id
+                           });
+                         }
+                       } catch(e) {}
+                     }}
+                     onRefetch={() => handleUserClick(viewingProfileData.profile.id)}
+                     hasMorePosts={viewingProfileData.hasMorePosts}
+                     isLoadingMorePosts={viewingProfileData.isLoadingMore}
+                     onLoadMorePosts={loadMoreOtherProfilePosts}
+                     preloadedConnections={viewingProfileData.preloadedConnections}
+                   />
+                 </motion.div>
                ) : (
-                 <div className="flex flex-col items-center justify-center pt-40 px-4 text-center relative w-full h-full">
-                    <div className="w-8 h-8 border-2 border-white/20 border-t-white rounded-full animate-spin mb-4" />
-                    <p className="text-white/50 text-sm">Loading profile...</p>
+                 <div className="relative w-full min-h-[240px]">
+                   <div className="feed-breathing-loader" role="status" aria-label="Loading profile">
+                     <div className="feed-breathing-halo" />
+                     <div className="feed-breathing-crest" />
+                     <div className="feed-breathing-edge" />
+                   </div>
                  </div>
                )}
              </motion.div>

@@ -194,7 +194,7 @@ export default function Feed({ currentUserId, onUserClick, activeTab }: FeedProp
         )}
       </AnimatePresence>
 
-      <div className="pb-6 pt-4">
+      <div className="pb-6 pt-0">
         {feedPosts.length > 0 ? (
           <>
             {feedPosts.map((post: Post) => (

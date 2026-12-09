@@ -57,7 +57,7 @@ export async function searchChatsPage(params: {
   ] = await Promise.all([
     supabase
       .from('connections')
-      .select('connection_id, profiles!connection_id!inner(id, full_name, username, avatar_url, bio, is_private, is_verified, last_seen, created_at, updated_at)')
+      .select('connection_id, profiles!connection_id!inner(id, full_name, username, avatar_url, bio, created_at, updated_at)')
       .eq('user_id', currentUserId)
       .or(`full_name.ilike.%${safeQ}%,username.ilike.%${safeQ}%`, { referencedTable: 'profiles' })
       .order('created_at', { ascending: false })
@@ -72,7 +72,7 @@ export async function searchChatsPage(params: {
     isInitial && currentUserId !== ADMIN_ID
       ? supabase
           .from('profiles')
-          .select('id, full_name, username, avatar_url, bio, is_private, is_verified, last_seen, created_at, updated_at')
+          .select('id, full_name, username, avatar_url, bio, created_at, updated_at')
           .eq('id', ADMIN_ID)
           .or(`full_name.ilike.%${safeQ}%,username.ilike.%${safeQ}%`)
           .maybeSingle()
@@ -237,7 +237,7 @@ export async function searchChatsPage(params: {
     if (grpParticipantUids.length > 0) {
       const { data: grpProfiles } = await supabase
         .from('profiles')
-        .select('id, full_name, username, avatar_url, bio, is_private, is_verified, last_seen, created_at, updated_at')
+        .select('id, full_name, username, avatar_url, bio, created_at, updated_at')
         .in('id', grpParticipantUids);
       for (const prof of (grpProfiles || [])) {
         grpProfilesMap.set(prof.id, prof as Profile);

@@ -51,7 +51,7 @@ export function CreateGroupModal({ currentUserId, connections: _cachedConnection
 
     let query = supabase
       .from('connections')
-      .select('connection_id, profiles!connection_id!inner(id, full_name, username, avatar_url, bio, is_private, is_verified, last_seen, created_at, updated_at)')
+      .select('connection_id, profiles!connection_id!inner(id, full_name, username, avatar_url, created_at, updated_at)')
       .eq('user_id', currentUserId)
       .neq('connection_id', currentUserId);
 

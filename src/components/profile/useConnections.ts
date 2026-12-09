@@ -11,32 +11,84 @@ function sanitizeSearchTerm(q: string): string {
   return q.trim().replace(/[,().%*]/g, '');
 }
 
-interface CachedConnectionsEntry {
+export interface CachedConnectionsEntry {
   items: any[];
   totalCount: number;
   hasMore: boolean;
   offset: number;
+  connectionStatus?: string | null;
+  connectionId?: string | null;
+  pendingRequests?: any[];
   time: number;
+}
+
+export interface PreloadedConnectionsInput {
+  items: any[];
+  totalCount: number;
+  hasMore: boolean;
+  offset: number;
+  connectionStatus: string | null;
+  connectionId: string | null;
 }
 
 let profileConnectionsCache: Record<string, CachedConnectionsEntry> = {};
 
-export function useConnections(profile: any, isOwnProfile: boolean, currentUserId?: string) {
-  const cached = profile?.id ? profileConnectionsCache[profile.id] : undefined;
-  const [connections, setConnections] = useState<any[]>(cached?.items || []);
-  const [connectionsTotalCount, setConnectionsTotalCount] = useState<number>(cached?.totalCount || 0);
-  const [hasMoreConnections, setHasMoreConnections] = useState<boolean>(cached?.hasMore ?? false);
+function getCacheKey(profileId?: string, viewerId?: string): string {
+  return `${viewerId || 'anon'}:${profileId || ''}`;
+}
+
+export function primeProfileConnectionsCache(
+  profileId: string,
+  viewerId: string | undefined,
+  data: PreloadedConnectionsInput
+) {
+  if (!profileId) return;
+  const key = getCacheKey(profileId, viewerId);
+  profileConnectionsCache[key] = {
+    items: data.items,
+    totalCount: data.totalCount,
+    hasMore: data.hasMore,
+    offset: data.offset,
+    connectionStatus: data.connectionStatus,
+    connectionId: data.connectionId,
+    time: Date.now(),
+  };
+}
+
+export function clearProfileConnectionsCache() {
+  profileConnectionsCache = {};
+}
+
+export function useConnections(
+  profile: any,
+  isOwnProfile: boolean,
+  currentUserId?: string,
+  preloaded?: PreloadedConnectionsInput
+) {
+  const cacheKey = getCacheKey(profile?.id, currentUserId);
+  const cached = profile?.id ? profileConnectionsCache[cacheKey] : undefined;
+  const initialData = preloaded || cached;
+
+  const [connections, setConnections] = useState<any[]>(initialData?.items || []);
+  const [connectionsTotalCount, setConnectionsTotalCount] = useState<number>(initialData?.totalCount || 0);
+  const [hasMoreConnections, setHasMoreConnections] = useState<boolean>(initialData?.hasMore ?? false);
   const [isLoadingMoreConnections, setIsLoadingMoreConnections] = useState(false);
 
-  const [pendingRequests, setPendingRequests] = useState<any[]>([]);
-  const [connectionStatus, setConnectionStatus] = useState<string | null>(null);
-  const [connectionId, setConnectionId] = useState<string | null>(null);
+  const [pendingRequests, setPendingRequests] = useState<any[]>(cached?.pendingRequests || []);
+  const [connectionStatus, setConnectionStatus] = useState<string | null>(
+    preloaded ? preloaded.connectionStatus : (cached?.connectionStatus ?? null)
+  );
+  const [connectionId, setConnectionId] = useState<string | null>(
+    preloaded ? preloaded.connectionId : (cached?.connectionId ?? null)
+  );
 
-  const offsetRef = useRef<number>(cached?.offset || 0);
+  const offsetRef = useRef<number>(initialData?.offset || 0);
   const isFetchingMoreRef = useRef(false);
 
   const fetchConnections = useCallback(async () => {
     if (!currentUserId || !profile?.id) return;
+
+    const key = getCacheKey(profile.id, currentUserId);
 
     const connsQuery = supabase
       .from('connections')
@@ -59,42 +111,52 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
           .eq('status', 'pending')
       ]);
 
+      let nextList = connections;
+      let nextTotal = connectionsTotalCount;
+      let nextMore = hasMoreConnections;
+      let nextOffset = offsetRef.current;
+
       if (userConnsErr) {
         console.error('[useConnections] error fetching connections:', userConnsErr);
       } else {
-        const list = (userConns || []).map((c: any) => c.profiles).filter(Boolean);
-        const total = typeof count === 'number' ? count : list.length;
-        const nextOffset = userConns?.length || 0;
-        const more = (userConns?.length || 0) === INITIAL_CONNECTIONS_LIMIT && nextOffset < total;
+        nextList = (userConns || []).map((c: any) => c.profiles).filter(Boolean);
+        nextTotal = typeof count === 'number' ? count : nextList.length;
+        nextOffset = userConns?.length || 0;
+        nextMore = (userConns?.length || 0) === INITIAL_CONNECTIONS_LIMIT && nextOffset < nextTotal;
 
         offsetRef.current = nextOffset;
-        setConnections(list);
-        setConnectionsTotalCount(total);
-        setHasMoreConnections(more);
-
-        profileConnectionsCache[profile.id] = {
-          items: list,
-          totalCount: total,
-          hasMore: more,
-          offset: nextOffset,
-          time: Date.now(),
-        };
+        setConnections(nextList);
+        setConnectionsTotalCount(nextTotal);
+        setHasMoreConnections(nextMore);
       }
 
+      let nextPending = pendingRequests;
       if (pendingErr) {
         console.error('[useConnections] error fetching pending requests:', pendingErr);
       } else {
-        setPendingRequests(pending || []);
+        nextPending = pending || [];
+        setPendingRequests(nextPending);
 
         if (profile.id === currentUserId) {
-          const hasUnseen = pending?.some(r => r.is_seen === false) || false;
+          const hasUnseen = nextPending.some(r => r.is_seen === false) || false;
           if (useStore.getState().setPendingRequestsCount) {
-            useStore.getState().setPendingRequestsCount(pending?.length || 0);
+            useStore.getState().setPendingRequestsCount(nextPending.length);
           }
           if (useStore.getState().setHasUnseenRequest) {
             useStore.getState().setHasUnseenRequest(hasUnseen);
           }
         }
+      }
+
+      if (!userConnsErr) {
+        profileConnectionsCache[key] = {
+          items: nextList,
+          totalCount: nextTotal,
+          hasMore: nextMore,
+          offset: nextOffset,
+          pendingRequests: nextPending,
+          time: Date.now(),
+        };
       }
     } else {
       const [
@@ -109,22 +171,29 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
         connsQuery
       ]);
 
+      let nextStatus: string | null = connectionStatus;
+      let nextConnId: string | null = connectionId;
+
       if (relErr) {
         console.error('[useConnections] error fetching relationship:', relErr);
       } else if (profile.id === ADMIN_ID) {
-        setConnectionStatus('accepted');
+        nextStatus = 'accepted';
+        nextConnId = null;
       } else if (!rel) {
-        setConnectionStatus('none');
+        nextStatus = 'none';
+        nextConnId = null;
       } else {
-        setConnectionId(rel.id);
+        nextConnId = rel.id;
         if (rel.status === 'accepted') {
-          setConnectionStatus('accepted');
+          nextStatus = 'accepted';
         } else if (rel.status === 'pending') {
-          setConnectionStatus(rel.requester_id === currentUserId ? 'pending_sent' : 'pending_received');
+          nextStatus = rel.requester_id === currentUserId ? 'pending_sent' : 'pending_received';
         } else {
-          setConnectionStatus('none');
+          nextStatus = 'none';
         }
       }
+      setConnectionStatus(nextStatus);
+      setConnectionId(nextConnId);
 
       if (userConnsErr) {
         console.error('[useConnections] error fetching other connections:', userConnsErr);
@@ -139,11 +208,13 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
         setConnectionsTotalCount(total);
         setHasMoreConnections(more);
 
-        profileConnectionsCache[profile.id] = {
+        profileConnectionsCache[key] = {
           items: list,
           totalCount: total,
           hasMore: more,
           offset: nextOffset,
+          connectionStatus: nextStatus,
+          connectionId: nextConnId,
           time: Date.now(),
         };
       }
@@ -156,6 +227,7 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
     setIsLoadingMoreConnections(true);
 
     try {
+      const key = getCacheKey(profile.id, currentUserId);
       const from = offsetRef.current;
       const to = from + CONNECTIONS_PAGE_SIZE - 1;
       const { data, error } = await supabase
@@ -181,12 +253,15 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
       setConnections(prev => {
         const existingIds = new Set(prev.map(p => p.id));
         const merged = [...prev, ...nextBatch.filter(p => !existingIds.has(p.id))];
-        const existingCache = profileConnectionsCache[profile.id];
-        profileConnectionsCache[profile.id] = {
+        const existingCache = profileConnectionsCache[key];
+        profileConnectionsCache[key] = {
           items: merged,
           totalCount: existingCache?.totalCount ?? merged.length,
           hasMore: more,
           offset: nextOffset,
+          connectionStatus: existingCache?.connectionStatus,
+          connectionId: existingCache?.connectionId,
+          pendingRequests: existingCache?.pendingRequests,
           time: Date.now(),
         };
         return merged;
@@ -197,7 +272,7 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
       isFetchingMoreRef.current = false;
       setIsLoadingMoreConnections(false);
     }
-  }, [profile?.id, hasMoreConnections]);
+  }, [profile?.id, currentUserId, hasMoreConnections]);
 
   const fetchBrowseConnectionsPage = useCallback(async (offset: number, limit: number) => {
     if (!profile?.id) return { items: [] as any[], hasMore: false, fetchedCount: 0 };
@@ -253,16 +328,39 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
 
   useEffect(() => {
     if (!profile?.id) return;
-    const entry = profileConnectionsCache[profile.id];
-    if (!entry || Date.now() - entry.time > 60000) {
-      fetchConnections();
-    } else {
+    const key = getCacheKey(profile.id, currentUserId);
+    const entry = profileConnectionsCache[key];
+
+    if (preloaded && (!entry || Date.now() - entry.time > 60000)) {
+      primeProfileConnectionsCache(profile.id, currentUserId, preloaded);
+      offsetRef.current = preloaded.offset;
+      setConnections(preloaded.items);
+      setConnectionsTotalCount(preloaded.totalCount);
+      setHasMoreConnections(preloaded.hasMore);
+      setConnectionStatus(preloaded.connectionStatus);
+      setConnectionId(preloaded.connectionId);
+      return;
+    }
+
+    if (entry && Date.now() - entry.time <= 60000) {
       offsetRef.current = entry.offset;
       setConnections(entry.items);
       setConnectionsTotalCount(entry.totalCount);
       setHasMoreConnections(entry.hasMore);
+      if (!isOwnProfile && entry.connectionStatus !== undefined) {
+        setConnectionStatus(entry.connectionStatus);
+        setConnectionId(entry.connectionId ?? null);
+      }
+      if (isOwnProfile && entry.pendingRequests) {
+        setPendingRequests(entry.pendingRequests);
+      }
+      if (isOwnProfile && !entry.pendingRequests) {
+        fetchConnections();
+      }
+    } else {
+      fetchConnections();
     }
-  }, [profile?.id, currentUserId, fetchConnections]);
+  }, [profile?.id, currentUserId, isOwnProfile, preloaded, fetchConnections]);
 
   useEffect(() => {
     const handleConnectionsChanged = () => {
@@ -286,7 +384,6 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
       
       if (error) throw error;
       
-      // Log Feed Activity for Connection Request
       if (data) {
         await logFeedActivity({
           activityType: 'connection_request',
@@ -302,7 +399,6 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
       setConnectionStatus('pending_sent');
       setConnectionId(data.id);
 
-      // Trigger client-side connection request notification to Cloudflare!
       try {
         const { data: senderInfo } = await supabase.from('profiles').select('full_name, username').eq('id', currentUserId).maybeSingle();
         const { data: pushRecs } = await supabase.from('push_subscriptions').select('endpoint').eq('user_id', profile.id);
@@ -329,7 +425,7 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
     } catch (e: any) {
       alert(e.message);
     }
-  }
+  };
 
   const handleAcceptConnection = async (id: string, requesterUserId?: string) => {
     try {
@@ -343,7 +439,6 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
       const { error: updateErr } = await supabase.from('connection_requests').update({ status: 'accepted' }).eq('id', id);
       if (updateErr) throw updateErr;
 
-      // 1. Insert row for current user
       const { error: insertOwnErr } = await supabase.from('connections').upsert({
         user_id: currentUserId,
         connection_id: rId
@@ -352,7 +447,6 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
         console.warn('[useConnections] error inserting own connection row:', insertOwnErr);
       }
 
-      // 2. Insert row for peer user (if permitted by policy/trigger)
       const { error: insertPeerErr } = await supabase.from('connections').upsert({
         user_id: rId,
         connection_id: currentUserId
@@ -375,7 +469,7 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
     } catch (e: any) {
       alert(e.message);
     }
-  }
+  };
 
   const handleRemoveConnection = async (id: string, connectionProfileId?: string) => {
     try {
@@ -385,12 +479,10 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
 
       const targetId = connectionProfileId || profile.id;
       if (targetId) {
-        // Delete connections (bidirectional)
         await supabase.from('connections')
           .delete()
           .or(`and(user_id.eq.${currentUserId},connection_id.eq.${targetId}),and(user_id.eq.${targetId},connection_id.eq.${currentUserId})`);
         
-        // Delete connection requests
         await supabase.from('connection_requests')
           .delete()
           .or(`and(requester_id.eq.${currentUserId},receiver_id.eq.${targetId}),and(requester_id.eq.${targetId},receiver_id.eq.${currentUserId})`);
@@ -404,7 +496,7 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
     } catch (e: any) {
       alert(e.message);
     }
-  }
+  };
 
   return {
     connections,

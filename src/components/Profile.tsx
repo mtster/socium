@@ -9,7 +9,7 @@ import { TransformWrapper, TransformComponent } from "react-zoom-pan-pinch";
 import { formatDate, cn } from '@/src/lib/utils';
 import UserSearchModal from './UserSearchModal';
 import ImageCropperModal from './ImageCropperModal';
-import { useConnections } from './profile/useConnections';
+import { useConnections, PreloadedConnectionsInput } from './profile/useConnections';
 import { ProfileImageViewer } from './profile/ProfileImageViewer';
 import { syncFeedRtdbOnly } from '@/src/lib/feed';
 
@@ -36,6 +36,7 @@ interface ProfileViewProps {
   hasMorePosts?: boolean;
   isLoadingMorePosts?: boolean;
   onLoadMorePosts?: () => void;
+  preloadedConnections?: PreloadedConnectionsInput;
 }
 
 const ADMIN_ID = '0f6e2346-107e-4d8e-8e7c-9ea1e74ecae2';
@@ -52,7 +53,7 @@ let profileConnectionsTime: Record<string, number> = {};
 
 import { useStore } from '../store/useStore';
 
-export default function ProfileView({ profile, posts, isOwnProfile, currentUserId, onUserClick, onDeletePost, onLikePost, onRefetch, hasMorePosts = false, isLoadingMorePosts = false, onLoadMorePosts }: ProfileViewProps) {
+export default function ProfileView({ profile, posts, isOwnProfile, currentUserId, onUserClick, onDeletePost, onLikePost, onRefetch, hasMorePosts = false, isLoadingMorePosts = false, onLoadMorePosts, preloadedConnections }: ProfileViewProps) {
   const { userPosts, hasUnseenRequest, markPendingRequestsAsSeen } = useStore();
   const profileRootRef = useRef<HTMLDivElement>(null);
   const postsSentinelRef = useRef<HTMLDivElement>(null);
@@ -231,7 +232,7 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
     handleRequestConnection,
     handleAcceptConnection,
     handleRemoveConnection
-  } = useConnections(profile, !!isOwnProfile, currentUserId);
+  } = useConnections(profile, !!isOwnProfile, currentUserId, preloadedConnections);
 
   // Load 12 initially when vertical Connections slide opens
   useEffect(() => {
@@ -731,7 +732,10 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
 
         {/* Action Buttons for Other Profile */}
         {!isOwnProfile && !isHumorBot && (
-          <div className="flex space-x-3 mb-8 w-full max-w-xs relative animate-[fadeIn_0.2s_ease-out]">
+          connectionStatus === null ? (
+            <div className="h-[44px] mb-8 w-full max-w-xs" aria-hidden="true" />
+          ) : (
+          <div className="flex space-x-3 mb-8 w-full max-w-xs relative">
             {connectionStatus === 'none' && (
               <button 
                 onClick={handleRequestConnection}
@@ -812,6 +816,7 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
                 </>
              )}
           </div>
+          )
         )}
 
         {/* Connections */}
@@ -910,6 +915,7 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
               onDelete={onDeletePost}
               onLike={onLikePost}
               onRefetch={onRefetch}
+              disableMountAnimation={true}
             />
           </div>
         ))}
