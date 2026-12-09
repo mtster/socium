@@ -545,9 +545,6 @@ export default function SharePostModal() {
                             <p className="text-xs font-bold text-white/90 tracking-tight truncate">
                               {target.name}
                             </p>
-                            <p className="text-[10px] text-white/40 truncate mt-0.5">
-                              {target.isGroup ? 'Group Chat' : 'Direct Message'}
-                            </p>
                           </div>
                         </div>
 

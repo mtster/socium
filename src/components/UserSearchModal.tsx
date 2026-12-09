@@ -1,9 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Search as SearchIcon, X, User } from 'lucide-react';
 import { supabase } from '@/src/lib/supabase';
 import { motion } from 'motion/react';
 import { Profile } from '@/src/types';
+
+const INITIAL_LIMIT = 12;
+const NEXT_LIMIT = 8;
 
 function stripEmail(val: string | null | undefined): string {
   if (!val) return '';
@@ -16,6 +19,10 @@ function stripEmail(val: string | null | undefined): string {
   return val;
 }
 
+function sanitizeSearchTerm(q: string): string {
+  return q.trim().replace(/[,().%*]/g, '');
+}
+
 interface UserSearchModalProps {
   onClose: () => void;
   onUserClick: (userId: string) => void;
@@ -25,34 +32,100 @@ export default function UserSearchModal({ onClose, onUserClick }: UserSearchModa
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Profile[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+
+  const offsetRef = useRef(0);
+  const isFetchingMoreRef = useRef(false);
+  const activeSearchIdRef = useRef(0);
 
   useEffect(() => {
-    if (query.trim().length < 2) {
+    const safeQ = sanitizeSearchTerm(query);
+    if (safeQ.length < 2) {
+      activeSearchIdRef.current++;
       setResults([]);
+      setLoading(false);
+      setHasMore(false);
+      offsetRef.current = 0;
       return;
     }
 
+    const reqId = ++activeSearchIdRef.current;
+
     const searchUsers = async () => {
       setLoading(true);
+      offsetRef.current = 0;
+      isFetchingMoreRef.current = false;
       try {
         const { data, error } = await supabase
           .from('profiles')
-          .select('*')
-          .or(`username.ilike.%${query}%,full_name.ilike.%${query}%,email.ilike.%${query}%`)
-          .limit(10);
+          .select('id, full_name, username, avatar_url')
+          .or(`username.ilike.%${safeQ}%,full_name.ilike.%${safeQ}%,email.ilike.%${safeQ}%`)
+          .order('id', { ascending: true })
+          .range(0, INITIAL_LIMIT - 1);
 
+        if (reqId !== activeSearchIdRef.current) return;
         if (error) throw error;
-        setResults(data || []);
+
+        const list = (data || []) as Profile[];
+        setResults(list);
+        offsetRef.current = list.length;
+        setHasMore(list.length === INITIAL_LIMIT);
       } catch (err) {
         console.error(err);
       } finally {
-        setLoading(false);
+        if (reqId === activeSearchIdRef.current) {
+          setLoading(false);
+        }
       }
     };
 
     const debounce = setTimeout(searchUsers, 300);
     return () => clearTimeout(debounce);
   }, [query]);
+
+  const loadMoreUsers = useCallback(async () => {
+    const safeQ = sanitizeSearchTerm(query);
+    if (safeQ.length < 2 || isFetchingMoreRef.current || !hasMore || loading) return;
+
+    const reqId = activeSearchIdRef.current;
+    isFetchingMoreRef.current = true;
+    setLoadingMore(true);
+
+    try {
+      const from = offsetRef.current;
+      const to = from + NEXT_LIMIT - 1;
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id, full_name, username, avatar_url')
+        .or(`username.ilike.%${safeQ}%,full_name.ilike.%${safeQ}%,email.ilike.%${safeQ}%`)
+        .order('id', { ascending: true })
+        .range(from, to);
+
+      if (reqId !== activeSearchIdRef.current) return;
+      if (error) throw error;
+
+      const batch = (data || []) as Profile[];
+      setResults(prev => {
+        const seen = new Set(prev.map(u => u.id));
+        return [...prev, ...batch.filter(u => !seen.has(u.id))];
+      });
+      offsetRef.current = from + batch.length;
+      setHasMore(batch.length === NEXT_LIMIT);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      isFetchingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [query, hasMore, loading]);
+
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
+    if (scrollHeight - scrollTop - clientHeight < 120) {
+      loadMoreUsers();
+    }
+  };
 
   return createPortal(
     <motion.div 
@@ -63,22 +136,31 @@ export default function UserSearchModal({ onClose, onUserClick }: UserSearchModa
     >
       <div className="flex items-center px-4 h-16 pt-[env(safe-area-inset-top)] border-b border-white/10 shrink-0">
         <div className="flex-1 relative flex items-center">
-          <SearchIcon size={18} className="absolute left-3 text-white/40" />
+          <SearchIcon size={18} className="absolute left-3 text-white/40 pointer-events-none" />
           <input 
             autoFocus
             type="text" 
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search for connections..." 
-            className="w-full bg-white/5 border border-white/10 rounded-full h-10 pl-10 pr-4 text-sm focus:outline-none focus:ring-1 focus:ring-white/20 transition-all font-medium text-white"
+            className="w-full bg-white/5 border border-white/10 rounded-full h-10 pl-10 pr-9 text-sm focus:outline-none focus:ring-1 focus:ring-white/20 transition-all font-medium text-white"
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="absolute right-3 text-white/40 hover:text-white p-1"
+            >
+              <X size={15} />
+            </button>
+          )}
         </div>
         <button onClick={onClose} className="ml-4 text-white/60 active:scale-95 transition-transform p-2">
           Cancel
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-4 py-6">
+      <div onScroll={handleScroll} className="flex-1 overflow-y-auto px-4 py-6">
         {loading && <div className="text-center text-white/40 text-sm">Searching...</div>}
         
         {!loading && query.trim().length >= 2 && results.length === 0 && (
@@ -104,11 +186,17 @@ export default function UserSearchModal({ onClose, onUserClick }: UserSearchModa
               </div>
               <div>
                 <p className="font-bold text-sm text-white">{stripEmail(user.full_name || user.username)}</p>
-                
               </div>
             </div>
           ))}
         </div>
+
+        {loadingMore && (
+          <div className="flex items-center justify-center py-4 gap-2 text-white/40 text-xs">
+            <div className="w-4 h-4 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+            <span>Loading more...</span>
+          </div>
+        )}
       </div>
     </motion.div>,
     document.body

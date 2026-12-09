@@ -6,6 +6,284 @@ import { useStore } from '../../store/useStore';
 
 const INITIAL_LIMIT = 12;
 const PAGE_SIZE = 5;
+const ADMIN_ID = '0f6e2346-107e-4d8e-8e7c-9ea1e74ecae2';
+
+function stripEmail(val: string | null | undefined): string {
+  if (!val) return '';
+  if (val.includes('@')) {
+    const parts = val.split('@');
+    if (parts[1] && parts[1].includes('.')) {
+      return parts[0];
+    }
+  }
+  return val;
+}
+
+function sanitizeSearchTerm(q: string): string {
+  return q.trim().replace(/[,().%*]/g, '');
+}
+
+export interface SearchChatsPageResult {
+  items: ChatListItemType[];
+  nextConnOffset: number;
+  nextGrpOffset: number;
+  hasMore: boolean;
+}
+
+export async function searchChatsPage(params: {
+  currentUserId: string;
+  rawQuery: string;
+  connOffset: number;
+  grpOffset: number;
+  limit: number;
+  isInitial: boolean;
+  cachedChats?: ChatListItemType[];
+}): Promise<SearchChatsPageResult> {
+  const { currentUserId, rawQuery, connOffset, grpOffset, limit, isInitial, cachedChats = [] } = params;
+  const safeQ = sanitizeSearchTerm(rawQuery);
+  if (!currentUserId || !safeQ) {
+    return { items: [], nextConnOffset: connOffset, nextGrpOffset: grpOffset, hasMore: false };
+  }
+
+  const cachedMap = new Map<string, ChatListItemType>();
+  for (const c of cachedChats) {
+    cachedMap.set(c.id, c);
+  }
+
+  const [
+    { data: userConns, error: connErr },
+    { data: groupParts, error: grpErr },
+    adminRes,
+  ] = await Promise.all([
+    supabase
+      .from('connections')
+      .select('connection_id, profiles!connection_id!inner(id, full_name, username, avatar_url, bio, is_private, is_verified, last_seen, created_at, updated_at)')
+      .eq('user_id', currentUserId)
+      .or(`full_name.ilike.%${safeQ}%,username.ilike.%${safeQ}%`, { referencedTable: 'profiles' })
+      .order('created_at', { ascending: false })
+      .range(connOffset, connOffset + limit - 1),
+    supabase
+      .from('group_chat_participants')
+      .select('chat_id, last_read_at, group_chats!inner(*)')
+      .eq('user_id', currentUserId)
+      .ilike('group_chats.name', `%${safeQ}%`)
+      .order('joined_at', { ascending: false })
+      .range(grpOffset, grpOffset + limit - 1),
+    isInitial && currentUserId !== ADMIN_ID
+      ? supabase
+          .from('profiles')
+          .select('id, full_name, username, avatar_url, bio, is_private, is_verified, last_seen, created_at, updated_at')
+          .eq('id', ADMIN_ID)
+          .or(`full_name.ilike.%${safeQ}%,username.ilike.%${safeQ}%`)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+
+  if (connErr) console.error('[searchChatsPage] connections error:', connErr);
+  if (grpErr) console.error('[searchChatsPage] groups error:', grpErr);
+
+  const connRows = userConns || [];
+  const grpRows = groupParts || [];
+
+  const selectedItems: ChatListItemType[] = [];
+  const seen = new Set<string>();
+  let usedConnRows = 0;
+  let usedGrpRows = 0;
+
+  if (adminRes?.data && selectedItems.length < limit) {
+    const a = adminRes.data as Profile;
+    const cached = cachedMap.get(a.id);
+    seen.add(a.id);
+    selectedItems.push(cached ? { ...cached, name: stripEmail(cached.name) || 'Socium' } : {
+      id: a.id,
+      isGroup: false,
+      name: stripEmail(a.full_name || a.username) || 'Socium',
+      avatar_url: a.avatar_url || null,
+      lastMessage: null,
+      unreadCount: 0,
+      profile: a,
+    });
+  }
+
+  for (const row of connRows) {
+    if (selectedItems.length >= limit) break;
+    usedConnRows++;
+    const rawProf: any = row.profiles;
+    const p = (Array.isArray(rawProf) ? rawProf[0] : rawProf) as Profile | undefined;
+    if (p && !seen.has(p.id)) {
+      seen.add(p.id);
+      const cached = cachedMap.get(p.id);
+      selectedItems.push(cached ? { ...cached, name: stripEmail(cached.name) || 'Unknown' } : {
+        id: p.id,
+        isGroup: false,
+        name: stripEmail(p.full_name || p.username) || 'Unknown',
+        avatar_url: p.avatar_url || null,
+        lastMessage: null,
+        unreadCount: 0,
+        profile: p,
+      });
+    }
+  }
+
+  const groupLastReadMap = new Map<string, string | null>();
+  for (const row of grpRows) {
+    if (selectedItems.length >= limit) break;
+    usedGrpRows++;
+    const rawGrp: any = row.group_chats;
+    const g = Array.isArray(rawGrp) ? rawGrp[0] : rawGrp;
+    if (g && !seen.has(g.id)) {
+      seen.add(g.id);
+      groupLastReadMap.set(g.id, row.last_read_at || null);
+      const cached = cachedMap.get(g.id);
+      selectedItems.push(cached || {
+        id: g.id,
+        isGroup: true,
+        name: g.name || 'Group Chat',
+        avatar_url: g.avatar_url || null,
+        lastMessage: null,
+        unreadCount: 0,
+        groupChat: g,
+        participants: [],
+      });
+    }
+  }
+
+  // Hydrate metadata only for items not already present in cachedMap (max `limit` items)
+  const missingDmIds = selectedItems.filter(it => !it.isGroup && !cachedMap.has(it.id)).map(it => it.id);
+  const missingGrpIds = selectedItems.filter(it => it.isGroup && !cachedMap.has(it.id)).map(it => it.id);
+
+  if (missingDmIds.length > 0 || missingGrpIds.length > 0) {
+    const [
+      outgoingDmRes,
+      incomingDmRes,
+      grpMembersRes,
+      grpMsgsRes,
+    ] = await Promise.all([
+      missingDmIds.length > 0
+        ? supabase
+            .from('messages')
+            .select('*')
+            .is('group_chat_id', null)
+            .eq('sender_id', currentUserId)
+            .in('receiver_id', missingDmIds)
+            .order('created_at', { ascending: false })
+            .limit(missingDmIds.length * 4)
+        : Promise.resolve({ data: [] as any[] }),
+      missingDmIds.length > 0
+        ? supabase
+            .from('messages')
+            .select('*')
+            .is('group_chat_id', null)
+            .eq('receiver_id', currentUserId)
+            .in('sender_id', missingDmIds)
+            .order('created_at', { ascending: false })
+            .limit(missingDmIds.length * 6)
+        : Promise.resolve({ data: [] as any[] }),
+      missingGrpIds.length > 0
+        ? supabase
+            .from('group_chat_participants')
+            .select('chat_id, user_id')
+            .in('chat_id', missingGrpIds)
+        : Promise.resolve({ data: [] as any[] }),
+      missingGrpIds.length > 0
+        ? supabase
+            .from('messages')
+            .select('*')
+            .in('group_chat_id', missingGrpIds)
+            .order('created_at', { ascending: false })
+            .limit(missingGrpIds.length * 6)
+        : Promise.resolve({ data: [] as any[] }),
+    ]);
+
+    const dmLatestMap = new Map<string, any>();
+    const dmUnreadMap = new Map<string, number>();
+
+    for (const msg of (outgoingDmRes.data || [])) {
+      const peerId = msg.receiver_id;
+      if (!peerId) continue;
+      const existing = dmLatestMap.get(peerId);
+      if (!existing || new Date(msg.created_at) > new Date(existing.created_at)) {
+        dmLatestMap.set(peerId, msg);
+      }
+    }
+    for (const msg of (incomingDmRes.data || [])) {
+      const peerId = msg.sender_id;
+      if (!peerId) continue;
+      const existing = dmLatestMap.get(peerId);
+      if (!existing || new Date(msg.created_at) > new Date(existing.created_at)) {
+        dmLatestMap.set(peerId, msg);
+      }
+      if (msg.read_at === null) {
+        dmUnreadMap.set(peerId, (dmUnreadMap.get(peerId) || 0) + 1);
+      }
+    }
+
+    const grpLatestMap = new Map<string, any>();
+    const grpUnreadMap = new Map<string, number>();
+    for (const msg of (grpMsgsRes.data || [])) {
+      const gid = msg.group_chat_id;
+      if (!gid) continue;
+      if (!grpLatestMap.has(gid)) {
+        grpLatestMap.set(gid, msg);
+      }
+      const lastRead = groupLastReadMap.get(gid);
+      if (msg.sender_id !== currentUserId && (!lastRead || new Date(msg.created_at) > new Date(lastRead))) {
+        grpUnreadMap.set(gid, (grpUnreadMap.get(gid) || 0) + 1);
+      }
+    }
+
+    const grpParticipantUids = Array.from(new Set((grpMembersRes.data || []).map((p: any) => p.user_id).filter(Boolean)));
+    let grpProfilesMap = new Map<string, Profile>();
+    if (grpParticipantUids.length > 0) {
+      const { data: grpProfiles } = await supabase
+        .from('profiles')
+        .select('id, full_name, username, avatar_url, bio, is_private, is_verified, last_seen, created_at, updated_at')
+        .in('id', grpParticipantUids);
+      for (const prof of (grpProfiles || [])) {
+        grpProfilesMap.set(prof.id, prof as Profile);
+      }
+    }
+
+    for (let i = 0; i < selectedItems.length; i++) {
+      const item = selectedItems[i];
+      if (cachedMap.has(item.id)) continue;
+      if (!item.isGroup) {
+        selectedItems[i] = {
+          ...item,
+          lastMessage: dmLatestMap.get(item.id) || null,
+          unreadCount: dmUnreadMap.get(item.id) || 0,
+        };
+      } else {
+        const members = (grpMembersRes.data || [])
+          .filter((p: any) => p.chat_id === item.id)
+          .map((p: any) => grpProfilesMap.get(p.user_id))
+          .filter(Boolean) as Profile[];
+        selectedItems[i] = {
+          ...item,
+          lastMessage: grpLatestMap.get(item.id) || null,
+          unreadCount: grpUnreadMap.get(item.id) || 0,
+          participants: members,
+          groupChat: item.groupChat,
+        };
+      }
+    }
+  }
+
+  const nextConnOffset = connOffset + usedConnRows;
+  const nextGrpOffset = grpOffset + usedGrpRows;
+  const hasMore =
+    connRows.length > usedConnRows ||
+    grpRows.length > usedGrpRows ||
+    connRows.length === limit ||
+    grpRows.length === limit;
+
+  return {
+    items: selectedItems,
+    nextConnOffset,
+    nextGrpOffset,
+    hasMore,
+  };
+}
 
 // 1. Single atomic PostgreSQL RPC using LEFT JOIN LATERAL
 async function fetchChatsViaRpc(userId: string, limit: number, offset: number): Promise<ChatListItemType[] | null> {

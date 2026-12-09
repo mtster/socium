@@ -4,8 +4,8 @@ import { useStore } from '@/src/store/useStore';
 import { logFeedActivity } from '@/src/lib/feed';
 
 const ADMIN_ID = '0f6e2346-107e-4d8e-8e7c-9ea1e74ecae2';
-const INITIAL_CONNECTIONS_LIMIT = 12;
-const CONNECTIONS_PAGE_SIZE = 8;
+const INITIAL_CONNECTIONS_LIMIT = 10;
+const CONNECTIONS_PAGE_SIZE = 7;
 
 function sanitizeSearchTerm(q: string): string {
   return q.trim().replace(/[,().%*]/g, '');
@@ -199,6 +199,30 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
     }
   }, [profile?.id, hasMoreConnections]);
 
+  const fetchBrowseConnectionsPage = useCallback(async (offset: number, limit: number) => {
+    if (!profile?.id) return { items: [] as any[], hasMore: false, fetchedCount: 0 };
+    const { data, error } = await supabase
+      .from('connections')
+      .select('connection_id, profiles!connection_id(id, full_name, username, avatar_url)')
+      .eq('user_id', profile.id)
+      .neq('connection_id', profile.id)
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (error) {
+      console.error('[useConnections] fetchBrowseConnectionsPage error:', error);
+      return { items: [] as any[], hasMore: false, fetchedCount: 0 };
+    }
+
+    const items = (data || []).map((c: any) => c.profiles).filter(Boolean);
+    const fetchedCount = data?.length || 0;
+    return {
+      items,
+      hasMore: fetchedCount === limit,
+      fetchedCount,
+    };
+  }, [profile?.id]);
+
   const searchConnectionsPage = useCallback(async (queryText: string, offset: number, limit: number) => {
     if (!profile?.id) return { items: [] as any[], hasMore: false, fetchedCount: 0 };
     const safeQ = sanitizeSearchTerm(queryText);
@@ -388,6 +412,7 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
     hasMoreConnections,
     isLoadingMoreConnections,
     loadMoreConnections,
+    fetchBrowseConnectionsPage,
     searchConnectionsPage,
     pendingRequests,
     connectionStatus,

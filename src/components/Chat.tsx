@@ -1,16 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { useStore } from '@/src/store/useStore';
 import { Profile } from '@/src/types';
 import { ChatListItemType } from '@/src/types/chat';
-import { useChatList } from './chat/useChatList';
+import { useChatList, searchChatsPage } from './chat/useChatList';
 import { ChatRoom } from './chat/ChatRoom';
 import { CreateGroupModal } from './chat/CreateGroupModal';
 import { GroupChatSettings } from './chat/GroupChatSettings';
 import { PrivateChatSettings } from './chat/PrivateChatSettings';
 import { cn } from '@/src/lib/utils';
-import { Search } from 'lucide-react';
+import { Search, X } from 'lucide-react';
+
+const SEARCH_INITIAL_LIMIT = 12;
+const SEARCH_NEXT_LIMIT = 8;
 
 interface ChatProps {
   currentUserId: string;
@@ -33,9 +36,21 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
     markChatAsSeenOptimistically 
   } = useChatList(currentUserId);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<ChatListItemType[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
+  const [hasMoreSearch, setHasMoreSearch] = useState(false);
+
   const [activeChat, setActiveChat] = useState<ChatListItemType | null>(initialActiveChat || null);
   const [isCreatingGroup, setIsCreatingGroup] = useState(false);
   const [isGroupSettingsOpen, setIsGroupSettingsOpen] = useState(false);
+
+  const chatsRef = useRef<ChatListItemType[]>(chats);
+  chatsRef.current = chats;
+  const searchConnOffsetRef = useRef(0);
+  const searchGrpOffsetRef = useRef(0);
+  const activeSearchIdRef = useRef(0);
+  const isFetchingMoreSearchRef = useRef(false);
 
   useEffect(() => { onChatStateChange?.(!!activeChat); }, [activeChat, onChatStateChange]);
   useEffect(() => {
@@ -54,14 +69,115 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
   const sentinelRef = React.useRef<HTMLDivElement>(null);
   const userHasScrolledRef = React.useRef(false);
 
-  // Scroll listener for fetching additional 5 chats per batch
+  const trimmedQuery = searchQuery.trim();
+  const isSearchMode = trimmedQuery.length > 0;
+
+  // Debounced server-side initial search (12 items max)
+  useEffect(() => {
+    if (!trimmedQuery) {
+      activeSearchIdRef.current++;
+      setSearchResults([]);
+      setSearching(false);
+      setLoadingMoreSearch(false);
+      setHasMoreSearch(false);
+      searchConnOffsetRef.current = 0;
+      searchGrpOffsetRef.current = 0;
+      isFetchingMoreSearchRef.current = false;
+      return;
+    }
+
+    const reqId = ++activeSearchIdRef.current;
+    setSearching(true);
+    searchConnOffsetRef.current = 0;
+    searchGrpOffsetRef.current = 0;
+    isFetchingMoreSearchRef.current = false;
+
+    const timer = setTimeout(async () => {
+      try {
+        const res = await searchChatsPage({
+          currentUserId,
+          rawQuery: trimmedQuery,
+          connOffset: 0,
+          grpOffset: 0,
+          limit: SEARCH_INITIAL_LIMIT,
+          isInitial: true,
+          cachedChats: chatsRef.current,
+        });
+        if (activeSearchIdRef.current !== reqId) return;
+        searchConnOffsetRef.current = res.nextConnOffset;
+        searchGrpOffsetRef.current = res.nextGrpOffset;
+        setSearchResults(res.items);
+        setHasMoreSearch(res.hasMore);
+        if (scrollRef.current) {
+          scrollRef.current.scrollTop = 0;
+          userHasScrolledRef.current = false;
+        }
+      } catch (err) {
+        console.error('[Chat] search error:', err);
+        if (activeSearchIdRef.current === reqId) {
+          setSearchResults([]);
+          setHasMoreSearch(false);
+        }
+      } finally {
+        if (activeSearchIdRef.current === reqId) {
+          setSearching(false);
+        }
+      }
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [trimmedQuery, currentUserId]);
+
+  const loadMoreSearchChats = useCallback(async () => {
+    if (!trimmedQuery || !currentUserId || isFetchingMoreSearchRef.current || !hasMoreSearch || searching) {
+      return;
+    }
+    const reqId = activeSearchIdRef.current;
+    isFetchingMoreSearchRef.current = true;
+    setLoadingMoreSearch(true);
+
+    try {
+      const res = await searchChatsPage({
+        currentUserId,
+        rawQuery: trimmedQuery,
+        connOffset: searchConnOffsetRef.current,
+        grpOffset: searchGrpOffsetRef.current,
+        limit: SEARCH_NEXT_LIMIT,
+        isInitial: false,
+        cachedChats: chatsRef.current,
+      });
+      if (activeSearchIdRef.current !== reqId) return;
+      searchConnOffsetRef.current = res.nextConnOffset;
+      searchGrpOffsetRef.current = res.nextGrpOffset;
+
+      setSearchResults(prev => {
+        const existingIds = new Set(prev.map(p => p.id));
+        const unique = res.items.filter(item => !existingIds.has(item.id));
+        return [...prev, ...unique];
+      });
+      setHasMoreSearch(res.hasMore);
+    } catch (err) {
+      console.error('[Chat] load more search error:', err);
+    } finally {
+      isFetchingMoreSearchRef.current = false;
+      if (activeSearchIdRef.current === reqId) {
+        setLoadingMoreSearch(false);
+      }
+    }
+  }, [trimmedQuery, currentUserId, hasMoreSearch, searching]);
+
+  // Scroll listener for browse (5 per scroll) and search (8 per scroll) pagination
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const target = e.currentTarget;
     if (target.scrollTop > 30) {
       userHasScrolledRef.current = true;
     }
     if (target.scrollHeight - target.scrollTop - target.clientHeight < 250) {
-      if (userHasScrolledRef.current && hasMore && !loadingMore && !loading && !searchQuery.trim()) {
+      if (isSearchMode) {
+        if (hasMoreSearch && !loadingMoreSearch && !searching) {
+          loadMoreSearchChats();
+        }
+      } else if (userHasScrolledRef.current && hasMore && !loadingMore && !loading) {
         fetchMoreChats();
       }
     }
@@ -69,12 +185,21 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
 
   // IntersectionObserver for bottom sentinel
   useEffect(() => {
-    if (!sentinelRef.current || !hasMore || loading || !!searchQuery.trim()) return;
+    if (!sentinelRef.current) return;
+    if (isSearchMode) {
+      if (!hasMoreSearch || searching) return;
+    } else {
+      if (!hasMore || loading) return;
+    }
 
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) {
-          if (userHasScrolledRef.current && hasMore && !loadingMore) {
+          if (isSearchMode) {
+            if (hasMoreSearch && !loadingMoreSearch && !searching) {
+              loadMoreSearchChats();
+            }
+          } else if (userHasScrolledRef.current && hasMore && !loadingMore) {
             fetchMoreChats();
           }
         }
@@ -84,7 +209,19 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
 
     observer.observe(sentinelRef.current);
     return () => observer.disconnect();
-  }, [hasMore, loadingMore, loading, chats.length, searchQuery, fetchMoreChats]);
+  }, [
+    isSearchMode,
+    hasMore,
+    loadingMore,
+    loading,
+    chats.length,
+    hasMoreSearch,
+    loadingMoreSearch,
+    searching,
+    searchResults.length,
+    fetchMoreChats,
+    loadMoreSearchChats,
+  ]);
 
   useEffect(() => {
     const handleResetTab = (e: any) => {
@@ -117,7 +254,8 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
     }
   }, [chats, activeChat]);
 
-  const filteredConnections = chats.filter(c => c.name.toLowerCase().includes(searchQuery.toLowerCase()));
+  const displayedChats = isSearchMode ? searchResults : chats;
+  const activeListLoading = isSearchMode ? searching : loading;
 
   return (
     <div className="flex flex-col h-full bg-black overflow-hidden relative">
@@ -125,7 +263,26 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
         <div className="p-4 pt-safe border-b border-white/10 shrink-0">
            <div className="relative">
              <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-white/40" />
-             <input type="text" placeholder="Search chats..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} className="w-full bg-white/5 border border-white/10 text-white placeholder:text-white/40 rounded-xl pl-12 pr-4 py-3 focus:outline-none focus:border-white/30 text-sm transition-all" />
+             <input
+               type="text"
+               placeholder="Search chats..."
+               value={searchQuery}
+               onChange={e => setSearchQuery(e.target.value)}
+               className={cn(
+                 "w-full bg-white/5 border border-white/10 text-white placeholder:text-white/40 rounded-xl pl-12 py-3 focus:outline-none focus:border-white/30 text-sm transition-all",
+                 searchQuery ? "pr-10" : "pr-4"
+               )}
+             />
+             {searchQuery && (
+               <button
+                 type="button"
+                 onClick={() => setSearchQuery('')}
+                 className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-white/40 hover:text-white transition-colors"
+                 aria-label="Clear chat search"
+               >
+                 <X size={16} />
+               </button>
+             )}
            </div>
         </div>
         <div 
@@ -133,10 +290,16 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
           onScroll={handleScroll}
           className="flex-1 overflow-y-auto [-webkit-overflow-scrolling:touch]"
         >
-          {!loading && filteredConnections.length === 0 ? (
+          {activeListLoading && displayedChats.length === 0 ? (
+            <div className="flex justify-center py-8">
+              <div className="w-5 h-5 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+            </div>
+          ) : !activeListLoading && displayedChats.length === 0 ? (
             <div className="p-8 text-center text-white/40 text-sm">No chats found</div>
           ) : (
-            filteredConnections.map(c => {
+            displayedChats.map(rawChat => {
+              const latestCached = chats.find(x => x.id === rawChat.id);
+              const c = latestCached || rawChat;
               const isUnread = inboxStates?.[c.id] === false || (inboxStates?.[c.id] === undefined && c.unreadCount !== undefined && c.unreadCount > 0);
               return (
               <button 
@@ -193,10 +356,10 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
             })
           )}
 
-          {/* Bottom Sentinel for 5-per-scroll pagination */}
-          {chats.length >= 12 && hasMore && !searchQuery.trim() && (
+          {/* Bottom Sentinel for browse (5-per-scroll) and search (8-per-scroll) pagination */}
+          {((!isSearchMode && chats.length >= 12 && hasMore) || (isSearchMode && hasMoreSearch && !searching)) && (
             <div ref={sentinelRef} className="py-4 flex justify-center items-center">
-              {loadingMore && userHasScrolledRef.current && (
+              {((!isSearchMode && loadingMore && userHasScrolledRef.current) || (isSearchMode && loadingMoreSearch)) && (
                 <div className="w-5 h-5 border-2 border-white/20 border-t-white rounded-full animate-spin" />
               )}
             </div>

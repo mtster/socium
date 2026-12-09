@@ -97,6 +97,13 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
   const [showRequestsSlide, setShowRequestsSlide] = useState(false);
   const [showConnectionsSlide, setShowConnectionsSlide] = useState(false);
   const [searchConnQuery, setSearchConnQuery] = useState('');
+  const [slideBrowseConns, setSlideBrowseConns] = useState<any[]>([]);
+  const [isLoadingSlideBrowse, setIsLoadingSlideBrowse] = useState(false);
+  const [hasMoreSlideBrowse, setHasMoreSlideBrowse] = useState(false);
+  const [isLoadingMoreSlideBrowse, setIsLoadingMoreSlideBrowse] = useState(false);
+  const slideBrowseOffsetRef = useRef(0);
+  const isFetchingMoreSlideBrowseRef = useRef(false);
+
   const [searchConnResults, setSearchConnResults] = useState<any[]>([]);
   const [isSearchingConns, setIsSearchingConns] = useState(false);
   const [hasMoreSearchConns, setHasMoreSearchConns] = useState(false);
@@ -216,6 +223,7 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
     hasMoreConnections,
     isLoadingMoreConnections,
     loadMoreConnections,
+    fetchBrowseConnectionsPage,
     searchConnectionsPage,
     pendingRequests,
     connectionStatus,
@@ -224,6 +232,47 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
     handleAcceptConnection,
     handleRemoveConnection
   } = useConnections(profile, !!isOwnProfile, currentUserId);
+
+  // Load 12 initially when vertical Connections slide opens
+  useEffect(() => {
+    if (!showConnectionsSlide) return;
+    let cancelled = false;
+    slideBrowseOffsetRef.current = 0;
+    isFetchingMoreSlideBrowseRef.current = false;
+    setIsLoadingSlideBrowse(true);
+
+    fetchBrowseConnectionsPage(0, 12).then((res) => {
+      if (cancelled) return;
+      setSlideBrowseConns(res.items);
+      slideBrowseOffsetRef.current = res.fetchedCount;
+      setHasMoreSlideBrowse(res.hasMore);
+      setIsLoadingSlideBrowse(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showConnectionsSlide, profile?.id, fetchBrowseConnectionsPage]);
+
+  const loadMoreSlideBrowseConnections = useCallback(async () => {
+    if (isFetchingMoreSlideBrowseRef.current || !hasMoreSlideBrowse || isLoadingSlideBrowse) return;
+    isFetchingMoreSlideBrowseRef.current = true;
+    setIsLoadingMoreSlideBrowse(true);
+
+    try {
+      const from = slideBrowseOffsetRef.current;
+      const res = await fetchBrowseConnectionsPage(from, 8);
+      setSlideBrowseConns(prev => {
+        const seen = new Set(prev.map(p => p.id));
+        return [...prev, ...res.items.filter(p => !seen.has(p.id))];
+      });
+      slideBrowseOffsetRef.current = from + res.fetchedCount;
+      setHasMoreSlideBrowse(res.hasMore);
+    } finally {
+      isFetchingMoreSlideBrowseRef.current = false;
+      setIsLoadingMoreSlideBrowse(false);
+    }
+  }, [hasMoreSlideBrowse, isLoadingSlideBrowse, fetchBrowseConnectionsPage]);
 
   useEffect(() => {
     if (!showConnectionsSlide) return;
@@ -285,7 +334,7 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
       if (searchConnQuery.trim()) {
         loadMoreSearchConnections();
       } else {
-        loadMoreConnections();
+        loadMoreSlideBrowseConnections();
       }
     }
   };
@@ -806,7 +855,7 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
             <div
               onScroll={(e) => {
                 const el = e.currentTarget;
-                if (el.scrollWidth - el.scrollLeft - el.clientWidth < 120 && hasMoreConnections && !isLoadingMoreConnections) {
+                if (el.scrollLeft > 20 && el.scrollWidth - el.scrollLeft - el.clientWidth < 120 && hasMoreConnections && !isLoadingMoreConnections) {
                   loadMoreConnections();
                 }
               }}
@@ -828,9 +877,14 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
                        </div>
                     )}
                   </div>
-                  <p className="text-xs text-white/70 text-center truncate w-full">{conn.full_name || conn.username}</p>
+                  <p className="text-xs text-white/70 text-center truncate w-full">{stripEmail(conn.full_name || conn.username)}</p>
                 </div>
               ))}
+              {isLoadingMoreConnections && (
+                <div className="flex items-center justify-center shrink-0 w-10 h-14">
+                  <div className="w-4 h-4 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+                </div>
+              )}
               <div className="w-2 shrink-0"></div>
             </div>
           ) : (
@@ -1043,15 +1097,15 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
               >
                 {(() => {
                   const isSearching = Boolean(searchConnQuery.trim());
-                  const displayedConnections = isSearching ? searchConnResults : connections;
-                  const loadingList = isSearching ? isSearchingConns : false;
-                  const loadingMoreList = isSearching ? isLoadingMoreSearchConns : isLoadingMoreConnections;
+                  const displayedConnections = isSearching ? searchConnResults : slideBrowseConns;
+                  const loadingList = isSearching ? isSearchingConns : isLoadingSlideBrowse;
+                  const loadingMoreList = isSearching ? isLoadingMoreSearchConns : isLoadingMoreSlideBrowse;
 
                   if (loadingList) {
                     return (
                       <div className="flex flex-col items-center justify-center pt-20 text-center gap-3">
                         <div className="w-6 h-6 border-2 border-white/20 border-t-white rounded-full animate-spin" />
-                        <p className="text-white/40 text-xs">Searching connections...</p>
+                        <p className="text-white/40 text-xs">{isSearching ? 'Searching connections...' : 'Loading connections...'}</p>
                       </div>
                     );
                   }
