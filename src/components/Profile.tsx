@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Settings, Plus, Camera, Eye, User as UserIcon, Trash, X, MessageCircle, MapPin, Pencil, Users, ArrowLeft, UserMinus, MoreHorizontal, Search } from 'lucide-react';
 import { Profile, Post } from '@/src/types';
@@ -97,6 +97,13 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
   const [showRequestsSlide, setShowRequestsSlide] = useState(false);
   const [showConnectionsSlide, setShowConnectionsSlide] = useState(false);
   const [searchConnQuery, setSearchConnQuery] = useState('');
+  const [searchConnResults, setSearchConnResults] = useState<any[]>([]);
+  const [isSearchingConns, setIsSearchingConns] = useState(false);
+  const [hasMoreSearchConns, setHasMoreSearchConns] = useState(false);
+  const [isLoadingMoreSearchConns, setIsLoadingMoreSearchConns] = useState(false);
+  const searchConnOffsetRef = useRef(0);
+  const isFetchingMoreSearchConnsRef = useRef(false);
+  const activeConnSearchIdRef = useRef(0);
 
   useEffect(() => {
     if (showRequestsSlide && isOwnProfile && currentUserId && markPendingRequestsAsSeen) {
@@ -205,6 +212,11 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
 
   const {
     connections,
+    connectionsTotalCount,
+    hasMoreConnections,
+    isLoadingMoreConnections,
+    loadMoreConnections,
+    searchConnectionsPage,
     pendingRequests,
     connectionStatus,
     connectionId,
@@ -212,6 +224,71 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
     handleAcceptConnection,
     handleRemoveConnection
   } = useConnections(profile, !!isOwnProfile, currentUserId);
+
+  useEffect(() => {
+    if (!showConnectionsSlide) return;
+    const trimmed = searchConnQuery.trim();
+    if (!trimmed) {
+      activeConnSearchIdRef.current++;
+      setSearchConnResults([]);
+      setIsSearchingConns(false);
+      setHasMoreSearchConns(false);
+      searchConnOffsetRef.current = 0;
+      return;
+    }
+
+    const reqId = ++activeConnSearchIdRef.current;
+    setIsSearchingConns(true);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await searchConnectionsPage(trimmed, 0, 12);
+        if (reqId !== activeConnSearchIdRef.current) return;
+        setSearchConnResults(res.items);
+        searchConnOffsetRef.current = res.fetchedCount;
+        setHasMoreSearchConns(res.hasMore);
+      } finally {
+        if (reqId === activeConnSearchIdRef.current) {
+          setIsSearchingConns(false);
+        }
+      }
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [searchConnQuery, showConnectionsSlide, searchConnectionsPage]);
+
+  const loadMoreSearchConnections = useCallback(async () => {
+    const trimmed = searchConnQuery.trim();
+    if (!trimmed || isFetchingMoreSearchConnsRef.current || !hasMoreSearchConns || isSearchingConns) return;
+    const reqId = activeConnSearchIdRef.current;
+    isFetchingMoreSearchConnsRef.current = true;
+    setIsLoadingMoreSearchConns(true);
+
+    try {
+      const from = searchConnOffsetRef.current;
+      const res = await searchConnectionsPage(trimmed, from, 8);
+      if (reqId !== activeConnSearchIdRef.current) return;
+      setSearchConnResults(prev => {
+        const seen = new Set(prev.map(p => p.id));
+        return [...prev, ...res.items.filter(p => !seen.has(p.id))];
+      });
+      searchConnOffsetRef.current = from + res.fetchedCount;
+      setHasMoreSearchConns(res.hasMore);
+    } finally {
+      isFetchingMoreSearchConnsRef.current = false;
+      setIsLoadingMoreSearchConns(false);
+    }
+  }, [searchConnQuery, hasMoreSearchConns, isSearchingConns, searchConnectionsPage]);
+
+  const handleConnectionsSlideScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
+    if (scrollHeight - scrollTop - clientHeight < 120) {
+      if (searchConnQuery.trim()) {
+        loadMoreSearchConnections();
+      } else {
+        loadMoreConnections();
+      }
+    }
+  };
 
   // Close menu if clicked outside
   useEffect(() => {
@@ -696,7 +773,7 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
               onClick={() => setShowConnectionsSlide(true)}
               className="text-sm font-bold uppercase tracking-widest text-white/70 flex items-center gap-1.5 cursor-pointer hover:text-white transition-colors select-none"
             >
-              Connections <span className="text-white/30 ml-2">{connections.length}</span>
+              Connections <span className="text-white/30 ml-2">{connectionsTotalCount}</span>
             </h3>
             {isOwnProfile && (
               <div className="flex items-center space-x-2">
@@ -726,7 +803,15 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
           </div>
           
           {connections.length > 0 ? (
-            <div className="flex space-x-4 overflow-x-auto pb-1 px-2 -mx-4 no-scrollbar">
+            <div
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                if (el.scrollWidth - el.scrollLeft - el.clientWidth < 120 && hasMoreConnections && !isLoadingMoreConnections) {
+                  loadMoreConnections();
+                }
+              }}
+              className="flex space-x-4 overflow-x-auto pb-1 px-2 -mx-4 no-scrollbar"
+            >
               <div className="w-2 shrink-0"></div>
               {connections.map((conn) => (
                 <div 
@@ -930,9 +1015,9 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
               </div>
 
               {/* Search Bar */}
-              <div className="p-4 border-b border-white/10 shrink-0 bg-black/50 select-text">
+              <div className="p-4 border-b border-white/10 shrink-0 select-text">
                  <div className="relative">
-                   <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-white/40" />
+                   <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-white/40 pointer-events-none" />
                    <input 
                      type="text" 
                      placeholder="Search connections..." 
@@ -952,45 +1037,70 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
               </div>
 
               {/* List */}
-              <div className="flex-1 overflow-y-auto px-0 py-2">
-                {connections.filter(conn => {
-                  const name = (conn.full_name || conn.username || '').toLowerCase();
-                  return name.includes(searchConnQuery.toLowerCase());
-                }).length === 0 ? (
-                  <div className="flex flex-col items-center justify-center pt-20 text-center">
-                    <p className="text-white/40 text-sm animate-pulse">No connections found.</p>
-                  </div>
-                ) : (
-                  <div className="divide-y divide-white/5">
-                    {connections.filter(conn => {
-                      const name = (conn.full_name || conn.username || '').toLowerCase();
-                      return name.includes(searchConnQuery.toLowerCase());
-                    }).map((conn) => (
-                      <div 
-                        key={conn.id} 
-                        className="w-full flex items-center p-4 active:bg-white/5 hover:bg-white/5 transition-colors gap-4 text-left cursor-pointer"
-                        onClick={() => {
-                          setShowConnectionsSlide(false);
-                          setSearchConnQuery('');
-                          if (onUserClick) onUserClick(conn.id);
-                        }}
-                      >
-                        <div className="w-12 h-12 rounded-full overflow-hidden bg-white/10 border border-white/10 shrink-0">
-                          {conn.avatar_url ? (
-                            <img src={conn.avatar_url} alt="" className="w-full h-full object-cover" />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center text-sm font-medium text-white/50 uppercase">
-                              {conn.username?.[0] || '?'}
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex-1 text-left overflow-hidden">
-                          <p className="truncate text-sm font-bold text-white">{stripEmail(conn.full_name || conn.username)}</p>
-                        </div>
+              <div
+                onScroll={handleConnectionsSlideScroll}
+                className="flex-1 overflow-y-auto px-0 py-2"
+              >
+                {(() => {
+                  const isSearching = Boolean(searchConnQuery.trim());
+                  const displayedConnections = isSearching ? searchConnResults : connections;
+                  const loadingList = isSearching ? isSearchingConns : false;
+                  const loadingMoreList = isSearching ? isLoadingMoreSearchConns : isLoadingMoreConnections;
+
+                  if (loadingList) {
+                    return (
+                      <div className="flex flex-col items-center justify-center pt-20 text-center gap-3">
+                        <div className="w-6 h-6 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+                        <p className="text-white/40 text-xs">Searching connections...</p>
                       </div>
-                    ))}
-                  </div>
-                )}
+                    );
+                  }
+
+                  if (displayedConnections.length === 0) {
+                    return (
+                      <div className="flex flex-col items-center justify-center pt-20 text-center">
+                        <p className="text-white/40 text-sm animate-pulse">No connections found.</p>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <>
+                      <div className="divide-y divide-white/5">
+                        {displayedConnections.map((conn) => (
+                          <div 
+                            key={conn.id} 
+                            className="w-full flex items-center p-4 active:bg-white/5 hover:bg-white/5 transition-colors gap-4 text-left cursor-pointer"
+                            onClick={() => {
+                              setShowConnectionsSlide(false);
+                              setSearchConnQuery('');
+                              if (onUserClick) onUserClick(conn.id);
+                            }}
+                          >
+                            <div className="w-12 h-12 rounded-full overflow-hidden bg-white/10 border border-white/10 shrink-0">
+                              {conn.avatar_url ? (
+                                <img src={conn.avatar_url} alt="" className="w-full h-full object-cover" />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-sm font-medium text-white/50 uppercase">
+                                  {conn.username?.[0] || '?'}
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex-1 text-left overflow-hidden">
+                              <p className="truncate text-sm font-bold text-white">{stripEmail(conn.full_name || conn.username)}</p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      {loadingMoreList && (
+                        <div className="flex items-center justify-center py-4 gap-2 text-white/40 text-xs">
+                          <div className="w-4 h-4 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+                          <span>Loading more...</span>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             </motion.div>
           )}

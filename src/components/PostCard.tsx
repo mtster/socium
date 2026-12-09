@@ -43,9 +43,15 @@ export default function PostCard({ post, currentUserId, onLike, onDelete, onUser
   const [viewingImages, setViewingImages] = useState<{ images: string[], startIndex: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const LIKERS_INITIAL_LIMIT = 7;
+  const LIKERS_PAGE_SIZE = 5;
   const [showLikers, setShowLikers] = useState(false);
   const [likers, setLikers] = useState<any[]>([]);
   const [loadingLikers, setLoadingLikers] = useState(false);
+  const [loadingMoreLikers, setLoadingMoreLikers] = useState(false);
+  const [hasMoreLikers, setHasMoreLikers] = useState(false);
+  const likersOffsetRef = useRef(0);
+  const isFetchingMoreLikersRef = useRef(false);
   
   const prefetchTimeoutRef = useRef<any>(null);
   const longPressTimeoutRef = useRef<any>(null);
@@ -56,22 +62,70 @@ export default function PostCard({ post, currentUserId, onLike, onDelete, onUser
     if (isPrefetchingRef.current) return;
     isPrefetchingRef.current = true;
     setLoadingLikers(true);
+    likersOffsetRef.current = 0;
+    setHasMoreLikers(false);
     try {
       const { data, error } = await supabase
         .from('likes')
-        .select('user_id, profiles(id, full_name, username, avatar_url)')
-        .eq('post_id', post.id);
+        .select('user_id, created_at, profiles(id, full_name, username, avatar_url)')
+        .eq('post_id', post.id)
+        .neq('user_id', '00000000-0000-0000-0000-000000000001')
+        .order('created_at', { ascending: false })
+        .range(0, LIKERS_INITIAL_LIMIT - 1);
 
-      if (data) {
+      if (!error && data) {
         const list = data
           .map((l: any) => l.profiles)
-          .filter((u: any) => u && u.id !== '00000000-0000-0000-0000-000000000001');
+          .filter(Boolean);
         setLikers(list);
+        likersOffsetRef.current = data.length;
+        setHasMoreLikers(data.length === LIKERS_INITIAL_LIMIT);
       }
     } catch (err) {
       console.error('Error fetching likers:', err);
     } finally {
       setLoadingLikers(false);
+    }
+  };
+
+  const fetchMoreLikers = async () => {
+    if (isFetchingMoreLikersRef.current || !hasMoreLikers || loadingLikers) return;
+    isFetchingMoreLikersRef.current = true;
+    setLoadingMoreLikers(true);
+    try {
+      const from = likersOffsetRef.current;
+      const to = from + LIKERS_PAGE_SIZE - 1;
+      const { data, error } = await supabase
+        .from('likes')
+        .select('user_id, created_at, profiles(id, full_name, username, avatar_url)')
+        .eq('post_id', post.id)
+        .neq('user_id', '00000000-0000-0000-0000-000000000001')
+        .order('created_at', { ascending: false })
+        .range(from, to);
+
+      if (!error && data) {
+        const nextList = data
+          .map((l: any) => l.profiles)
+          .filter(Boolean);
+        setLikers(prev => {
+          const existingIds = new Set(prev.map(p => p.id));
+          return [...prev, ...nextList.filter(p => !existingIds.has(p.id))];
+        });
+        likersOffsetRef.current = from + data.length;
+        setHasMoreLikers(data.length === LIKERS_PAGE_SIZE);
+      }
+    } catch (err) {
+      console.error('Error fetching more likers:', err);
+    } finally {
+      isFetchingMoreLikersRef.current = false;
+      setLoadingMoreLikers(false);
+    }
+  };
+
+  const handleLikersScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
+    if (scrollHeight - scrollTop - clientHeight < 40) {
+      fetchMoreLikers();
     }
   };
 
@@ -311,7 +365,10 @@ export default function PostCard({ post, currentUserId, onLike, onDelete, onUser
                   ) : likers.length === 0 ? (
                     <p className="text-xs text-white/45 py-1">No likes yet</p>
                   ) : (
-                    <div className="space-y-1 max-h-48 overflow-y-auto pr-1">
+                    <div
+                      onScroll={handleLikersScroll}
+                      className="space-y-1 max-h-[196px] overflow-y-auto pr-1"
+                    >
                       {likers.map((u: any) => (
                         <div 
                           key={u.id} 
@@ -319,7 +376,7 @@ export default function PostCard({ post, currentUserId, onLike, onDelete, onUser
                             setShowLikers(false);
                             if (onUserClick) onUserClick(u.id);
                           }}
-                          className="flex items-center space-x-2.5 py-1.5 px-1.5 rounded-lg hover:bg-white/5 cursor-pointer transition-colors"
+                          className="h-9 flex items-center space-x-2.5 px-1.5 rounded-lg hover:bg-white/5 cursor-pointer transition-colors"
                         >
                           <div className="w-6 h-6 rounded-full overflow-hidden bg-white/10 shrink-0 border border-white/10">
                             {u.avatar_url ? (
@@ -335,6 +392,11 @@ export default function PostCard({ post, currentUserId, onLike, onDelete, onUser
                           </div>
                         </div>
                       ))}
+                      {loadingMoreLikers && (
+                        <div className="flex items-center justify-center py-1.5">
+                          <div className="w-3.5 h-3.5 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+                        </div>
+                      )}
                     </div>
                   )}
                 </motion.div>

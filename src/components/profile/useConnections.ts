@@ -1,123 +1,84 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '@/src/lib/supabase';
 import { useStore } from '@/src/store/useStore';
 import { logFeedActivity } from '@/src/lib/feed';
 
 const ADMIN_ID = '0f6e2346-107e-4d8e-8e7c-9ea1e74ecae2';
-let cachedAdminProfile: any = null;
-async function getAdminProfile() {
-  if (cachedAdminProfile) return cachedAdminProfile;
-  const { data } = await supabase.from('profiles').select('*').eq('id', ADMIN_ID).maybeSingle();
-  if (data) cachedAdminProfile = data;
-  return data;
+const INITIAL_CONNECTIONS_LIMIT = 12;
+const CONNECTIONS_PAGE_SIZE = 8;
+
+function sanitizeSearchTerm(q: string): string {
+  return q.trim().replace(/[,().%*]/g, '');
 }
 
-let profileConnectionsCache: Record<string, any[]> = {};
-let profileConnectionsTime: Record<string, number> = {};
+interface CachedConnectionsEntry {
+  items: any[];
+  totalCount: number;
+  hasMore: boolean;
+  offset: number;
+  time: number;
+}
+
+let profileConnectionsCache: Record<string, CachedConnectionsEntry> = {};
 
 export function useConnections(profile: any, isOwnProfile: boolean, currentUserId?: string) {
-  const [connections, setConnections] = useState<any[]>(profileConnectionsCache[profile?.id] || []);
+  const cached = profile?.id ? profileConnectionsCache[profile.id] : undefined;
+  const [connections, setConnections] = useState<any[]>(cached?.items || []);
+  const [connectionsTotalCount, setConnectionsTotalCount] = useState<number>(cached?.totalCount || 0);
+  const [hasMoreConnections, setHasMoreConnections] = useState<boolean>(cached?.hasMore ?? false);
+  const [isLoadingMoreConnections, setIsLoadingMoreConnections] = useState(false);
+
   const [pendingRequests, setPendingRequests] = useState<any[]>([]);
   const [connectionStatus, setConnectionStatus] = useState<string | null>(null);
   const [connectionId, setConnectionId] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!profile?.id) return;
-    if (!profileConnectionsCache[profile.id] || Date.now() - (profileConnectionsTime[profile.id] || 0) > 60000) {
-      fetchConnections();
-    } else {
-      setConnections(profileConnectionsCache[profile.id]);
-    }
-  }, [profile?.id, currentUserId]);
+  const offsetRef = useRef<number>(cached?.offset || 0);
+  const isFetchingMoreRef = useRef(false);
 
-  useEffect(() => {
-    const handleConnectionsChanged = () => {
-      profileConnectionsCache = {};
-      profileConnectionsTime = {};
-      fetchConnections();
-    };
-    window.addEventListener('connectionsChanged', handleConnectionsChanged);
-    return () => {
-      window.removeEventListener('connectionsChanged', handleConnectionsChanged);
-    };
-  }, [profile?.id, currentUserId]);
-
-  const fetchConnections = async () => {
+  const fetchConnections = useCallback(async () => {
     if (!currentUserId || !profile?.id) return;
+
+    const connsQuery = supabase
+      .from('connections')
+      .select('connection_id, profiles!connection_id(id, full_name, username, avatar_url)', { count: 'exact' })
+      .eq('user_id', profile.id)
+      .neq('connection_id', profile.id)
+      .order('created_at', { ascending: false })
+      .range(0, INITIAL_CONNECTIONS_LIMIT - 1);
 
     if (isOwnProfile) {
       const [
-        { data: userConns, error: userConnsErr },
-        { data: acceptedReqs },
+        { data: userConns, count, error: userConnsErr },
         { data: pending, error: pendingErr }
       ] = await Promise.all([
-        supabase
-          .from('connections')
-          .select('*, profiles!connection_id(*)')
-          .eq('user_id', profile.id),
+        connsQuery,
         supabase
           .from('connection_requests')
-          .select('requester_id, receiver_id')
-          .or(`requester_id.eq.${profile.id},receiver_id.eq.${profile.id}`)
-          .eq('status', 'accepted'),
-        supabase
-          .from('connection_requests')
-          .select('*, profiles!requester_id(*)')
+          .select('*, profiles!requester_id(id, full_name, username, avatar_url)')
           .eq('receiver_id', profile.id)
           .eq('status', 'pending')
       ]);
 
       if (userConnsErr) {
         console.error('[useConnections] error fetching connections:', userConnsErr);
-      }
+      } else {
+        const list = (userConns || []).map((c: any) => c.profiles).filter(Boolean);
+        const total = typeof count === 'number' ? count : list.length;
+        const nextOffset = userConns?.length || 0;
+        const more = (userConns?.length || 0) === INITIAL_CONNECTIONS_LIMIT && nextOffset < total;
 
-      const directConns = (userConns?.map(c => c.profiles) || []).filter(Boolean);
-      const directIds = new Set(directConns.map((c: any) => c.id));
-      const missingPeerIds: string[] = [];
-      const missingSelfHealInserts: any[] = [];
+        offsetRef.current = nextOffset;
+        setConnections(list);
+        setConnectionsTotalCount(total);
+        setHasMoreConnections(more);
 
-      if (acceptedReqs) {
-        for (const req of acceptedReqs) {
-          const peerId = req.requester_id === profile.id ? req.receiver_id : req.requester_id;
-          if (peerId && peerId !== profile.id && !directIds.has(peerId)) {
-            if (!missingPeerIds.includes(peerId)) {
-              missingPeerIds.push(peerId);
-              if (profile.id === currentUserId) {
-                missingSelfHealInserts.push({ user_id: currentUserId, connection_id: peerId });
-              }
-            }
-          }
-        }
-      }
-
-      let acceptedMissingProfs: any[] = [];
-      if (missingPeerIds.length > 0) {
-        const { data: missingProfs } = await supabase
-          .from('profiles')
-          .select('*')
-          .in('id', missingPeerIds);
-        acceptedMissingProfs = missingProfs || [];
-      }
-
-      const combined = Array.from(
-        new Map([...directConns, ...acceptedMissingProfs].map(p => [p.id, p])).values()
-      );
-
-      if (!combined.some(c => c.id === ADMIN_ID) && profile.id !== ADMIN_ID) {
-        const adminProf = await getAdminProfile();
-        if (adminProf) combined.unshift(adminProf);
-      }
-
-      const filteredConnections = combined.filter(c => c.id !== profile.id);
-      profileConnectionsCache[profile.id] = filteredConnections;
-      profileConnectionsTime[profile.id] = Date.now();
-      setConnections(filteredConnections);
-
-      // Asynchronously heal any missing connections in background
-      if (missingSelfHealInserts.length > 0) {
-        supabase.from('connections').upsert(missingSelfHealInserts, { onConflict: 'user_id,connection_id' }).then(() => {
-          window.dispatchEvent(new CustomEvent('refreshChatList'));
-        }, err => console.warn('[useConnections] self-heal error:', err));
+        profileConnectionsCache[profile.id] = {
+          items: list,
+          totalCount: total,
+          hasMore: more,
+          offset: nextOffset,
+          time: Date.now(),
+        };
       }
 
       if (pendingErr) {
@@ -138,31 +99,19 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
     } else {
       const [
         { data: rel, error: relErr },
-        { data: userConns, error: userConnsErr },
-        { data: otherAcceptedReqs }
+        { data: userConns, count, error: userConnsErr }
       ] = await Promise.all([
         supabase
           .from('connection_requests')
           .select('*')
           .or(`and(requester_id.eq.${currentUserId},receiver_id.eq.${profile.id}),and(requester_id.eq.${profile.id},receiver_id.eq.${currentUserId})`)
           .maybeSingle(),
-        supabase
-          .from('connections')
-          .select('*, profiles!connection_id(*)')
-          .eq('user_id', profile.id),
-        supabase
-          .from('connection_requests')
-          .select('requester_id, receiver_id')
-          .or(`requester_id.eq.${profile.id},receiver_id.eq.${profile.id}`)
-          .eq('status', 'accepted')
+        connsQuery
       ]);
 
       if (relErr) {
         console.error('[useConnections] error fetching relationship:', relErr);
-        return;
-      }
-
-      if (profile.id === ADMIN_ID) {
+      } else if (profile.id === ADMIN_ID) {
         setConnectionStatus('accepted');
       } else if (!rel) {
         setConnectionStatus('none');
@@ -179,45 +128,129 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
 
       if (userConnsErr) {
         console.error('[useConnections] error fetching other connections:', userConnsErr);
+      } else {
+        const list = (userConns || []).map((c: any) => c.profiles).filter(Boolean);
+        const total = typeof count === 'number' ? count : list.length;
+        const nextOffset = userConns?.length || 0;
+        const more = (userConns?.length || 0) === INITIAL_CONNECTIONS_LIMIT && nextOffset < total;
+
+        offsetRef.current = nextOffset;
+        setConnections(list);
+        setConnectionsTotalCount(total);
+        setHasMoreConnections(more);
+
+        profileConnectionsCache[profile.id] = {
+          items: list,
+          totalCount: total,
+          hasMore: more,
+          offset: nextOffset,
+          time: Date.now(),
+        };
       }
-
-      const directConns = (userConns?.map(c => c.profiles) || []).filter(Boolean);
-      const directIds = new Set(directConns.map((c: any) => c.id));
-      const missingPeerIds: string[] = [];
-
-      if (otherAcceptedReqs) {
-        for (const req of otherAcceptedReqs) {
-          const peerId = req.requester_id === profile.id ? req.receiver_id : req.requester_id;
-          if (peerId && peerId !== profile.id && !directIds.has(peerId) && !missingPeerIds.includes(peerId)) {
-            missingPeerIds.push(peerId);
-          }
-        }
-      }
-
-      let acceptedMissingProfs: any[] = [];
-      if (missingPeerIds.length > 0) {
-        const { data: missingProfs } = await supabase
-          .from('profiles')
-          .select('*')
-          .in('id', missingPeerIds);
-        acceptedMissingProfs = missingProfs || [];
-      }
-
-      const combined = Array.from(
-        new Map([...directConns, ...acceptedMissingProfs].map(p => [p.id, p])).values()
-      );
-
-      if (!combined.some(c => c.id === ADMIN_ID) && profile.id !== ADMIN_ID) {
-        const adminProf = await getAdminProfile();
-        if (adminProf) combined.unshift(adminProf);
-      }
-
-      const finalConns = combined.filter(c => c.id !== profile.id);
-      profileConnectionsCache[profile.id] = finalConns;
-      profileConnectionsTime[profile.id] = Date.now();
-      setConnections(finalConns);
     }
-  };
+  }, [profile?.id, isOwnProfile, currentUserId]);
+
+  const loadMoreConnections = useCallback(async () => {
+    if (!profile?.id || isFetchingMoreRef.current || !hasMoreConnections) return;
+    isFetchingMoreRef.current = true;
+    setIsLoadingMoreConnections(true);
+
+    try {
+      const from = offsetRef.current;
+      const to = from + CONNECTIONS_PAGE_SIZE - 1;
+      const { data, error } = await supabase
+        .from('connections')
+        .select('connection_id, profiles!connection_id(id, full_name, username, avatar_url)')
+        .eq('user_id', profile.id)
+        .neq('connection_id', profile.id)
+        .order('created_at', { ascending: false })
+        .range(from, to);
+
+      if (error) {
+        console.error('[useConnections] error loading more connections:', error);
+        return;
+      }
+
+      const nextBatch = (data || []).map((c: any) => c.profiles).filter(Boolean);
+      const nextOffset = from + (data?.length || 0);
+      const more = (data?.length || 0) === CONNECTIONS_PAGE_SIZE;
+
+      offsetRef.current = nextOffset;
+      setHasMoreConnections(more);
+
+      setConnections(prev => {
+        const existingIds = new Set(prev.map(p => p.id));
+        const merged = [...prev, ...nextBatch.filter(p => !existingIds.has(p.id))];
+        const existingCache = profileConnectionsCache[profile.id];
+        profileConnectionsCache[profile.id] = {
+          items: merged,
+          totalCount: existingCache?.totalCount ?? merged.length,
+          hasMore: more,
+          offset: nextOffset,
+          time: Date.now(),
+        };
+        return merged;
+      });
+    } catch (err) {
+      console.error('[useConnections] loadMoreConnections exception:', err);
+    } finally {
+      isFetchingMoreRef.current = false;
+      setIsLoadingMoreConnections(false);
+    }
+  }, [profile?.id, hasMoreConnections]);
+
+  const searchConnectionsPage = useCallback(async (queryText: string, offset: number, limit: number) => {
+    if (!profile?.id) return { items: [] as any[], hasMore: false, fetchedCount: 0 };
+    const safeQ = sanitizeSearchTerm(queryText);
+    if (!safeQ) return { items: [] as any[], hasMore: false, fetchedCount: 0 };
+
+    const { data, error } = await supabase
+      .from('connections')
+      .select('connection_id, profiles!connection_id!inner(id, full_name, username, avatar_url)')
+      .eq('user_id', profile.id)
+      .neq('connection_id', profile.id)
+      .or(`full_name.ilike.%${safeQ}%,username.ilike.%${safeQ}%`, { referencedTable: 'profiles' })
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (error) {
+      console.error('[useConnections] searchConnectionsPage error:', error);
+      return { items: [] as any[], hasMore: false, fetchedCount: 0 };
+    }
+
+    const items = (data || []).map((c: any) => c.profiles).filter(Boolean);
+    const fetchedCount = data?.length || 0;
+    return {
+      items,
+      hasMore: fetchedCount === limit,
+      fetchedCount,
+    };
+  }, [profile?.id]);
+
+  useEffect(() => {
+    if (!profile?.id) return;
+    const entry = profileConnectionsCache[profile.id];
+    if (!entry || Date.now() - entry.time > 60000) {
+      fetchConnections();
+    } else {
+      offsetRef.current = entry.offset;
+      setConnections(entry.items);
+      setConnectionsTotalCount(entry.totalCount);
+      setHasMoreConnections(entry.hasMore);
+    }
+  }, [profile?.id, currentUserId, fetchConnections]);
+
+  useEffect(() => {
+    const handleConnectionsChanged = () => {
+      profileConnectionsCache = {};
+      offsetRef.current = 0;
+      fetchConnections();
+    };
+    window.addEventListener('connectionsChanged', handleConnectionsChanged);
+    return () => {
+      window.removeEventListener('connectionsChanged', handleConnectionsChanged);
+    };
+  }, [fetchConnections]);
 
   const handleRequestConnection = async () => {
     try {
@@ -239,7 +272,7 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
       }
       
       profileConnectionsCache = {};
-      profileConnectionsTime = {};
+      offsetRef.current = 0;
       window.dispatchEvent(new CustomEvent('connectionsChanged'));
       
       setConnectionStatus('pending_sent');
@@ -305,7 +338,7 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
       }
       
       profileConnectionsCache = {};
-      profileConnectionsTime = {};
+      offsetRef.current = 0;
       window.dispatchEvent(new CustomEvent('connectionsChanged'));
       window.dispatchEvent(new CustomEvent('refreshChatList'));
 
@@ -323,7 +356,7 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
   const handleRemoveConnection = async (id: string, connectionProfileId?: string) => {
     try {
       profileConnectionsCache = {};
-      profileConnectionsTime = {};
+      offsetRef.current = 0;
       window.dispatchEvent(new CustomEvent('connectionsChanged'));
 
       const targetId = connectionProfileId || profile.id;
@@ -349,5 +382,19 @@ export function useConnections(profile: any, isOwnProfile: boolean, currentUserI
     }
   }
 
-  return { connections, pendingRequests, connectionStatus, connectionId, fetchConnections, handleRequestConnection, handleAcceptConnection, handleRemoveConnection };
+  return {
+    connections,
+    connectionsTotalCount,
+    hasMoreConnections,
+    isLoadingMoreConnections,
+    loadMoreConnections,
+    searchConnectionsPage,
+    pendingRequests,
+    connectionStatus,
+    connectionId,
+    fetchConnections,
+    handleRequestConnection,
+    handleAcceptConnection,
+    handleRemoveConnection,
+  };
 }

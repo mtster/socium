@@ -4,6 +4,24 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Profile, PostVisibilityMode } from '@/src/types';
 import { supabase } from '@/src/lib/supabase';
 
+const INITIAL_LIMIT = 12;
+const NEXT_LIMIT = 8;
+
+function stripEmail(val: string | null | undefined): string {
+  if (!val) return '';
+  if (val.includes('@')) {
+    const parts = val.split('@');
+    if (parts[1] && parts[1].includes('.')) {
+      return parts[0];
+    }
+  }
+  return val;
+}
+
+function sanitizeSearchTerm(q: string): string {
+  return q.trim().replace(/[,().%*]/g, '');
+}
+
 interface PostVisibilityModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -39,7 +57,9 @@ export default function PostVisibilityModal({
   const [hasMore, setHasMore] = useState(true);
   const [isLoadingInitial, setIsLoadingInitial] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [offset, setOffset] = useState(0);
+  const offsetRef = useRef(0);
+  const isFetchingMoreRef = useRef(false);
+  const activeRequestIdRef = useRef(0);
 
   // Sync state whenever modal opens or props change
   useEffect(() => {
@@ -49,74 +69,119 @@ export default function PostVisibilityModal({
       setAllowedIds(mode === 'allowed_list' ? initialAudience : []);
       setRestrictedIds(mode === 'except_list' ? initialAudience : []);
       setSearchQuery('');
-      setOffset(0);
+      offsetRef.current = 0;
       setHasMore(true);
-      fetchInitialConnections();
+      fetchInitialConnections('');
     }
   }, [isOpen, userId]);
 
-  // Initial fetch: Limit 12 connections
-  const fetchInitialConnections = async () => {
+  // Initial fetch: Limit 12 connections (browse or search)
+  const fetchInitialConnections = useCallback(async (queryText: string) => {
     if (!userId) return;
+    const reqId = ++activeRequestIdRef.current;
     setIsLoadingInitial(true);
+    offsetRef.current = 0;
+    isFetchingMoreRef.current = false;
+
     try {
-      const INITIAL_LIMIT = 12;
-      const { data, error } = await supabase
-        .from('connections')
-        .select('connection_id, profiles!connection_id(*)')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false })
-        .range(0, INITIAL_LIMIT - 1);
+      const safeQ = sanitizeSearchTerm(queryText);
 
-      if (error) {
-        console.error('Error fetching initial connections:', error);
-        return;
-      }
+      if (safeQ) {
+        const { data, error } = await supabase
+          .from('connections')
+          .select('connection_id, profiles!connection_id!inner(id, full_name, username, avatar_url)')
+          .eq('user_id', userId)
+          .or(`full_name.ilike.%${safeQ}%,username.ilike.%${safeQ}%`, { referencedTable: 'profiles' })
+          .order('created_at', { ascending: false })
+          .range(0, INITIAL_LIMIT - 1);
 
-      let loaded = (data || []).map((c: any) => c.profiles).filter(Boolean) as Profile[];
-
-      // If there are initial audience IDs not yet in the first 12, fetch their profile info
-      // so they display accurately in the selected list
-      const missingIds = (initialAudience || []).filter(
-        id => !loaded.some(p => p.id === id)
-      );
-
-      if (missingIds.length > 0) {
-        const { data: missingProfiles } = await supabase
-          .from('profiles')
-          .select('*')
-          .in('id', missingIds);
-
-        if (missingProfiles) {
-          loaded = [...missingProfiles, ...loaded];
+        if (reqId !== activeRequestIdRef.current) return;
+        if (error) {
+          console.error('Error searching connections:', error);
+          return;
         }
-      }
 
-      setConnections(loaded);
-      setOffset(INITIAL_LIMIT);
-      setHasMore((data?.length || 0) === INITIAL_LIMIT);
+        const loaded = (data || []).map((c: any) => c.profiles).filter(Boolean) as Profile[];
+        setConnections(loaded);
+        offsetRef.current = data?.length || 0;
+        setHasMore((data?.length || 0) === INITIAL_LIMIT);
+      } else {
+        const { data, error } = await supabase
+          .from('connections')
+          .select('connection_id, profiles!connection_id(id, full_name, username, avatar_url)')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false })
+          .range(0, INITIAL_LIMIT - 1);
+
+        if (reqId !== activeRequestIdRef.current) return;
+        if (error) {
+          console.error('Error fetching initial connections:', error);
+          return;
+        }
+
+        let loaded = (data || []).map((c: any) => c.profiles).filter(Boolean) as Profile[];
+
+        // If there are initial audience IDs not yet in the first 12, fetch their profile info
+        // so they display accurately in the selected list
+        const missingIds = (initialAudience || []).filter(
+          id => !loaded.some(p => p.id === id)
+        );
+
+        if (missingIds.length > 0) {
+          const { data: missingProfiles } = await supabase
+            .from('profiles')
+            .select('id, full_name, username, avatar_url')
+            .in('id', missingIds);
+
+          if (reqId !== activeRequestIdRef.current) return;
+          if (missingProfiles) {
+            loaded = [...(missingProfiles as Profile[]), ...loaded];
+          }
+        }
+
+        setConnections(loaded);
+        offsetRef.current = data?.length || 0;
+        setHasMore((data?.length || 0) === INITIAL_LIMIT);
+      }
     } catch (err) {
       console.error('Failed to fetch initial connections:', err);
     } finally {
-      setIsLoadingInitial(false);
+      if (reqId === activeRequestIdRef.current) {
+        setIsLoadingInitial(false);
+      }
     }
-  };
+  }, [userId, initialAudience]);
 
-  // Subsequent fetch: 10 connections per scrolldown gesture
+  // Subsequent fetch: 8 connections per scrolldown gesture
   const fetchMoreConnections = useCallback(async () => {
-    if (isLoadingMore || !hasMore || isLoadingInitial || !userId) return;
+    if (isFetchingMoreRef.current || !hasMore || isLoadingInitial || !userId) return;
 
+    const reqId = activeRequestIdRef.current;
+    isFetchingMoreRef.current = true;
     setIsLoadingMore(true);
-    try {
-      const NEXT_LIMIT = 10;
-      const nextOffset = offset;
-      const { data, error } = await supabase
-        .from('connections')
-        .select('connection_id, profiles!connection_id(*)')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false })
-        .range(nextOffset, nextOffset + NEXT_LIMIT - 1);
 
+    try {
+      const nextOffset = offsetRef.current;
+      const safeQ = sanitizeSearchTerm(searchQuery);
+
+      const query = safeQ
+        ? supabase
+            .from('connections')
+            .select('connection_id, profiles!connection_id!inner(id, full_name, username, avatar_url)')
+            .eq('user_id', userId)
+            .or(`full_name.ilike.%${safeQ}%,username.ilike.%${safeQ}%`, { referencedTable: 'profiles' })
+            .order('created_at', { ascending: false })
+            .range(nextOffset, nextOffset + NEXT_LIMIT - 1)
+        : supabase
+            .from('connections')
+            .select('connection_id, profiles!connection_id(id, full_name, username, avatar_url)')
+            .eq('user_id', userId)
+            .order('created_at', { ascending: false })
+            .range(nextOffset, nextOffset + NEXT_LIMIT - 1);
+
+      const { data, error } = await query;
+
+      if (reqId !== activeRequestIdRef.current) return;
       if (error) {
         console.error('Error fetching more connections:', error);
         return;
@@ -130,14 +195,34 @@ export default function PostVisibilityModal({
         return [...prev, ...unique];
       });
 
-      setOffset(nextOffset + NEXT_LIMIT);
+      offsetRef.current = nextOffset + (data?.length || 0);
       setHasMore((data?.length || 0) === NEXT_LIMIT);
     } catch (err) {
       console.error('Failed to load more connections:', err);
     } finally {
+      isFetchingMoreRef.current = false;
       setIsLoadingMore(false);
     }
-  }, [isLoadingMore, hasMore, isLoadingInitial, userId, offset]);
+  }, [hasMore, isLoadingInitial, userId, searchQuery]);
+
+  // Debounced server-side paginated search
+  useEffect(() => {
+    if (!isOpen || !userId) return;
+    if (searchQuery === '') return;
+
+    const timer = setTimeout(() => {
+      fetchInitialConnections(searchQuery);
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [searchQuery, isOpen, userId, fetchInitialConnections]);
+
+  const handleSearchChange = (val: string) => {
+    setSearchQuery(val);
+    if (val === '' && isOpen) {
+      fetchInitialConnections('');
+    }
+  };
 
   // Infinite scroll trigger on scrolldown
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
@@ -182,14 +267,6 @@ export default function PostVisibilityModal({
       ? allowedIds.includes(id)
       : restrictedIds.includes(id);
   };
-
-  const filteredConnections = connections.filter(c => {
-    const query = searchQuery.trim().toLowerCase();
-    if (!query) return true;
-    const name = (c.full_name || '').toLowerCase();
-    const username = (c.username || '').toLowerCase();
-    return name.includes(query) || username.includes(query);
-  });
 
   return (
     <AnimatePresence>
@@ -265,25 +342,25 @@ export default function PostVisibilityModal({
             </p>
           </div>
 
-          {/* Search Bar */}
+          {/* Search Bar (Uniform with Chat search bar) */}
           <div className="p-4 border-b border-white/10 shrink-0">
             <div className="relative">
+              <Search
+                size={18}
+                className="absolute left-4 top-1/2 -translate-y-1/2 text-white/40 pointer-events-none"
+              />
               <input
                 type="text"
                 placeholder="Search connections..."
                 value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                className="w-full bg-white/10 border border-white/10 text-white placeholder:text-white/40 rounded-xl pl-10 pr-4 py-3 focus:outline-none focus:border-white/30 text-sm transition-all"
-              />
-              <Search
-                size={18}
-                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/40 pointer-events-none"
+                onChange={e => handleSearchChange(e.target.value)}
+                className="w-full bg-white/5 border border-white/10 text-white placeholder:text-white/40 rounded-xl pl-12 pr-10 py-3 focus:outline-none focus:border-white/30 text-sm transition-all"
               />
               {searchQuery && (
                 <button
                   type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white"
+                  onClick={() => handleSearchChange('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white p-1"
                 >
                   <X size={16} />
                 </button>
@@ -291,13 +368,13 @@ export default function PostVisibilityModal({
             </div>
           </div>
 
-          {/* Connections List with Infinite Scroll (12 initial, 10 on scrolldown) */}
+          {/* Connections List with Infinite Scroll (12 initial, 8 on scrolldown) */}
           <div
             onScroll={handleScroll}
             className="flex-1 overflow-y-auto p-4 space-y-2 no-scrollbar"
           >
-            {/* Top All-Connections button */}
-            {activeTab === 'allow' ? (
+            {/* Top All-Connections button (hidden while actively filtering via search) */}
+            {!searchQuery.trim() && (activeTab === 'allow' ? (
               <button
                 type="button"
                 onClick={() => setAllowedIds([])}
@@ -319,11 +396,12 @@ export default function PostVisibilityModal({
                   <div className="w-3 h-3 rounded-full bg-white" />
                 )}
               </button>
-            )}
+            ))}
 
             {/* List of Connections */}
-            {filteredConnections.map(c => {
+            {connections.map(c => {
               const selected = isSelected(c.id);
+              const displayName = stripEmail(c.full_name || c.username) || 'Unknown';
               return (
                 <button
                   key={c.id}
@@ -341,12 +419,12 @@ export default function PostVisibilityModal({
                         />
                       ) : (
                         <span className="text-[10px] text-white/50 font-bold uppercase">
-                          {c.username?.charAt(0) || '?'}
+                          {displayName.charAt(0) || '?'}
                         </span>
                       )}
                     </div>
                     <span className="font-bold text-white/80 text-sm truncate">
-                      {c.full_name || c.username}
+                      {displayName}
                     </span>
                   </div>
                   {selected && (
@@ -357,9 +435,9 @@ export default function PostVisibilityModal({
             })}
 
             {/* Empty state */}
-            {!isLoadingInitial && filteredConnections.length === 0 && (
+            {!isLoadingInitial && connections.length === 0 && (
               <div className="text-center py-8 text-white/40 text-xs font-medium">
-                {searchQuery ? 'No connections match your search.' : 'No connections found.'}
+                {searchQuery.trim() ? 'No connections match your search.' : 'No connections found.'}
               </div>
             )}
 
