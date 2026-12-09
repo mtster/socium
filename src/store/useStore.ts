@@ -11,6 +11,7 @@ let cachedConnections: { userId: string; ids: string[]; fetchedAt: number } | nu
 const inFlightConnections = new Map<string, Promise<string[]>>();
 const inFlightProfile = new Map<string, Promise<void>>();
 const inFlightUserPosts = new Map<string, Promise<void>>();
+const inFlightFeedPosts = new Map<string, Promise<void>>();
 let lastUserPostsFetch: { key: string; fetchedAt: number } | null = null;
 
 type UnreadScope = 'all' | 'dm' | 'group';
@@ -38,6 +39,7 @@ interface AppState {
   feedPosts: Post[];
   feedScrollPos: number;
   hasMoreFeedPosts: boolean;
+  hasLoadedFeedPosts: boolean;
   isFetchingFeedPosts: boolean;
   isFetchingMoreFeedPosts: boolean;
   totalUnread: number;
@@ -96,6 +98,7 @@ export const useStore = create<AppState>((set, get) => ({
   feedPosts: [],
   feedScrollPos: 0,
   hasMoreFeedPosts: true,
+  hasLoadedFeedPosts: false,
   isFetchingFeedPosts: false,
   isFetchingMoreFeedPosts: false,
   totalUnread: 0,
@@ -448,67 +451,88 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   fetchFeedPosts: async (currentUserId, refresh = false) => {
-    const { isFetchingFeedPosts, feedPosts } = get();
-    // If not a forced refresh and posts are already in memory, retain them (preserves cache and scroll height)
-    if (!refresh && feedPosts.length > 0) return;
-    if (isFetchingFeedPosts) return;
+    const { hasLoadedFeedPosts, feedPosts } = get();
+    // If not a forced refresh and feed has already loaded once, retain cached state
+    if (!refresh && (hasLoadedFeedPosts || feedPosts.length > 0)) return;
 
-    set({ isFetchingFeedPosts: true });
-    try {
-      const connIds = await get().fetchConnectionIds(currentUserId, refresh);
-
-      // Always include currentUserId, Admin ID and Humor Bot in feed connections
-      const connectionIds = Array.from(new Set([
-        currentUserId,
-        ADMIN_ID,
-        HUMOR_BOT_ID,
-        ...connIds
-      ]));
-
-      const PAGE_SIZE = 7;
-      let query = supabase
-        .from('posts')
-        .select('*, profiles(*), likes(user_id), comments(id)')
-        .lte('created_at', new Date().toISOString())
-        .order('created_at', { ascending: false })
-        .limit(PAGE_SIZE);
-
-      if (currentUserId !== ADMIN_ID) {
-        query = query.in('user_id', connectionIds);
-      }
-
-      const { data, error } = await query;
-
-      if (error) {
-        console.error('Error fetching initial feed posts:', error);
-        set({ isFetchingFeedPosts: false });
-        return;
-      }
-
-      if (data) {
-        let processed = data.map((p: any) => ({
-          ...p,
-          likes_count: p.likes?.length || 0,
-          has_liked: p.likes?.some((l: any) => l.user_id === currentUserId),
-          comments_count: p.comments?.length || 0
-        }));
-
-        processed = processed.filter((post: any) => {
-          return isPostVisibleToUser(post, currentUserId, true);
-        });
-
-        set({ 
-          feedPosts: processed as any,
-          hasMoreFeedPosts: data.length === PAGE_SIZE,
-          isFetchingFeedPosts: false
-        });
-      } else {
-        set({ feedPosts: [], hasMoreFeedPosts: false, isFetchingFeedPosts: false });
-      }
-    } catch (e) {
-      console.error('Error in fetchFeedPosts:', e);
-      set({ isFetchingFeedPosts: false });
+    const existing = inFlightFeedPosts.get(currentUserId);
+    if (existing) {
+      if (!refresh) return existing;
     }
+
+    const task = (async () => {
+      set({ isFetchingFeedPosts: true });
+      try {
+        const connIds = await get().fetchConnectionIds(currentUserId, refresh);
+
+        // Always include currentUserId, Admin ID and Humor Bot in feed connections
+        const connectionIds = Array.from(new Set([
+          currentUserId,
+          ADMIN_ID,
+          HUMOR_BOT_ID,
+          ...connIds
+        ]));
+
+        const PAGE_SIZE = 7;
+        let query = supabase
+          .from('posts')
+          .select('*, profiles(*), likes(user_id), comments(id)')
+          .lte('created_at', new Date().toISOString())
+          .order('created_at', { ascending: false })
+          .limit(PAGE_SIZE);
+
+        if (currentUserId !== ADMIN_ID) {
+          query = query.in('user_id', connectionIds);
+        }
+
+        const { data, error } = await query;
+
+        if (error) {
+          console.error('Error fetching initial feed posts:', error);
+          set({ isFetchingFeedPosts: false });
+          return;
+        }
+
+        if (typeof window !== 'undefined') {
+          (window as any).lastFeedFetchTime = Date.now();
+        }
+
+        if (data) {
+          let processed = data.map((p: any) => ({
+            ...p,
+            likes_count: p.likes?.length || 0,
+            has_liked: p.likes?.some((l: any) => l.user_id === currentUserId),
+            comments_count: p.comments?.length || 0
+          }));
+
+          processed = processed.filter((post: any) => {
+            return isPostVisibleToUser(post, currentUserId, true);
+          });
+
+          set({
+            feedPosts: processed as any,
+            hasMoreFeedPosts: data.length === PAGE_SIZE,
+            hasLoadedFeedPosts: true,
+            isFetchingFeedPosts: false
+          });
+        } else {
+          set({
+            feedPosts: [],
+            hasMoreFeedPosts: false,
+            hasLoadedFeedPosts: true,
+            isFetchingFeedPosts: false
+          });
+        }
+      } catch (e) {
+        console.error('Error in fetchFeedPosts:', e);
+        set({ isFetchingFeedPosts: false });
+      } finally {
+        inFlightFeedPosts.delete(currentUserId);
+      }
+    })();
+
+    inFlightFeedPosts.set(currentUserId, task);
+    return task;
   },
 
   fetchMoreFeedPosts: async (currentUserId) => {

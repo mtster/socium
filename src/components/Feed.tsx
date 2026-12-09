@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { supabase } from '@/src/lib/supabase';
 import { Post } from '@/src/types';
 import PostCard from './PostCard';
-import { motion } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
 import { useStore } from '../store/useStore';
 import { logFeedActivity } from '@/src/lib/feed';
 
@@ -15,12 +15,14 @@ interface FeedProps {
 export default function Feed({ currentUserId, onUserClick, activeTab }: FeedProps) {
   const { 
     feedPosts, 
+    hasLoadedFeedPosts,
+    isFetchingFeedPosts,
     fetchFeedPosts, 
     fetchMoreFeedPosts, 
     hasMoreFeedPosts, 
     isFetchingMoreFeedPosts 
   } = useStore();
-  const [loading, setLoading] = useState(feedPosts.length === 0);
+  const [loading, setLoading] = useState(!hasLoadedFeedPosts && feedPosts.length === 0);
   const sentinelRef = React.useRef<HTMLDivElement>(null);
 
   const feedRootRef = React.useRef<HTMLDivElement>(null);
@@ -31,7 +33,7 @@ export default function Feed({ currentUserId, onUserClick, activeTab }: FeedProp
   }, [activeTab]);
 
   useEffect(() => {
-    if (feedPosts.length === 0) {
+    if (!hasLoadedFeedPosts && feedPosts.length === 0) {
       fetchFeedPosts(currentUserId).then(() => {
         setLoading(false);
         (window as any).lastFeedFetchTime = Date.now();
@@ -169,45 +171,59 @@ export default function Feed({ currentUserId, onUserClick, activeTab }: FeedProp
     }
   };
 
-  if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center py-20 space-y-4">
-        <div className="w-8 h-8 border-2 border-white/20 border-t-white rounded-full animate-spin" />
-        <p className="text-xs text-white/40 uppercase tracking-widest font-medium">Refreshing moments...</p>
-      </div>
-    );
-  }
+  const showBreathingLoader = loading || isFetchingFeedPosts;
 
   return (
-    <div ref={feedRootRef} className="pb-6 pt-4">
-      {feedPosts.length > 0 ? (
-        <>
-          {feedPosts.map((post: Post) => (
-            <div key={post.id}>
-              <PostCard 
-                post={post} 
-                currentUserId={currentUserId}
-                onUserClick={onUserClick}
-                onDelete={handleDeletePost}
-                onLike={handleLikePost}
-                onRefetch={() => fetchFeedPosts(currentUserId, true)}
-              />
-            </div>
-          ))}
+    <div ref={feedRootRef} className="min-h-full relative">
+      <AnimatePresence>
+        {showBreathingLoader && (
+          <motion.div
+            key="feed-breathing-loader"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.35, ease: 'easeOut' }}
+            className="feed-breathing-loader"
+            role="status"
+            aria-label="Loading feed"
+          >
+            <div className="feed-breathing-halo" />
+            <div className="feed-breathing-crest" />
+            <div className="feed-breathing-edge" />
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-          {/* Bottom Sentinel for instantaneous infinite scrolling */}
-          <div ref={sentinelRef} className="h-6 w-full flex items-center justify-center">
-            {isFetchingMoreFeedPosts && (
-              <div className="w-5 h-5 border-2 border-white/20 border-t-white rounded-full animate-spin my-4" />
-            )}
+      <div className="pb-6 pt-4">
+        {feedPosts.length > 0 ? (
+          <>
+            {feedPosts.map((post: Post) => (
+              <div key={post.id}>
+                <PostCard 
+                  post={post} 
+                  currentUserId={currentUserId}
+                  onUserClick={onUserClick}
+                  onDelete={handleDeletePost}
+                  onLike={handleLikePost}
+                  onRefetch={() => fetchFeedPosts(currentUserId, true)}
+                />
+              </div>
+            ))}
+
+            {/* Bottom Sentinel for instantaneous infinite scrolling */}
+            <div ref={sentinelRef} className="h-6 w-full flex items-center justify-center">
+              {isFetchingMoreFeedPosts && (
+                <div className="w-5 h-5 border-2 border-white/20 border-t-white rounded-full animate-spin my-4" />
+              )}
+            </div>
+          </>
+        ) : !showBreathingLoader ? (
+          <div className="px-10 py-32 text-center">
+            <p className="text-white/40 font-medium">The feed is silent.</p>
+            <p className="text-xs text-white/20 mt-1">Be the first to share a story.</p>
           </div>
-        </>
-      ) : (
-        <div className="px-10 py-32 text-center">
-          <p className="text-white/40 font-medium">The feed is silent.</p>
-          <p className="text-xs text-white/20 mt-1">Be the first to share a story.</p>
-        </div>
-      )}
+        ) : null}
+      </div>
     </div>
   );
 }

@@ -29,6 +29,71 @@ import { logFeedActivity } from './lib/feed';
 import { rtdb } from './lib/firebase';
 import { ref, set } from 'firebase/database';
 
+function getCachedBootUserId(): string | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    // @ts-ignore
+    const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
+    let expectedKey: string | null = null;
+    try {
+      if (supabaseUrl) {
+        const refId = new URL(supabaseUrl).hostname.split('.')[0];
+        if (refId) expectedKey = `sb-${refId}-auth-token`;
+      }
+    } catch {}
+
+    const raw = expectedKey
+      ? window.localStorage.getItem(expectedKey)
+      : Object.keys(window.localStorage)
+          .filter(k => k.startsWith('sb-') && k.endsWith('-auth-token'))
+          .map(k => window.localStorage.getItem(k))[0];
+
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const tokenObj = parsed?.currentSession || parsed;
+    const userId = tokenObj?.user?.id;
+    const expiresAt = Number(tokenObj?.expires_at || 0);
+    if (typeof userId === 'string' && userId && expiresAt * 1000 > Date.now() + 10_000) {
+      return userId;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function isFeedLandingRoute(): boolean {
+  if (typeof window === 'undefined') return true;
+  const url = new URL(window.location.href);
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const sp = url.searchParams;
+  const hasDeepLinkParam = Boolean(
+    sp.get('incoming_call') ||
+    sp.get('activity_id') ||
+    sp.get('groupChatId') ||
+    sp.get('group_chat_id') ||
+    sp.get('groupId') ||
+    sp.get('group_id') ||
+    sp.get('chatId') ||
+    sp.get('chat_id') ||
+    sp.get('chat_with') ||
+    sp.get('chatWith') ||
+    sp.get('senderId') ||
+    sp.get('sender_id') ||
+    (sp.get('tab') && sp.get('tab') !== 'feed')
+  );
+  if (hasDeepLinkParam) return false;
+  return path === '/' || path === '/feed';
+}
+
+// Kick off initial feed & profile prefetch at module boot before React hydration finishes
+const specBootUserId = getCachedBootUserId();
+if (specBootUserId && typeof window !== 'undefined') {
+  const store = useStore.getState();
+  store.fetchFeedPosts(specBootUserId);
+  store.fetchProfile(specBootUserId);
+}
+
 export default function App() {
   const { 
     profile, setProfile, 
@@ -41,6 +106,7 @@ export default function App() {
   } = useStore();
 
   const [session, setSession] = useState<any>(undefined);
+  const [bootReady, setBootReady] = useState(false);
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Eruda Tap System
@@ -166,8 +232,10 @@ export default function App() {
     }
   }, [activeTab]);
 
-  // 4. Initial session bootstrap
+  // 4. Initial session bootstrap + feed prefetch sync
   useEffect(() => {
+    let mounted = true;
+
     // If returning from OAuth provider, clean up the URL to prevent showing the callback path
     if (typeof window !== 'undefined' && window.location.pathname === '/auth/callback') {
       window.history.replaceState({}, document.title, '/');
@@ -185,17 +253,50 @@ export default function App() {
       });
     };
 
-    supabase.auth.getSession().then(({ data: { session: currentSession } }) => {
+    supabase.auth.getSession().then(async ({ data: { session: currentSession } }) => {
+      if (!mounted) return;
       applySession(currentSession);
+
+      const uid = currentSession?.user?.id;
+      if (!uid) {
+        setBootReady(true);
+        return;
+      }
+
+      const store = useStore.getState();
+      const feedTask = store.fetchFeedPosts(uid);
+      store.fetchProfile(uid);
+
+      if (!isFeedLandingRoute() || store.hasLoadedFeedPosts) {
+        setBootReady(true);
+        return;
+      }
+
+      // Hold the Socium boot screen until initial feed data is ready (up to 2.2s cap)
+      // so the user lands directly on a populated feed instead of waiting twice.
+      await Promise.race([
+        feedTask,
+        new Promise<void>(resolve => setTimeout(resolve, 2200)),
+      ]);
+      if (mounted) {
+        setBootReady(true);
+      }
     });
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, currentSession) => {
+    } = supabase.auth.onAuthStateChange((event, currentSession) => {
       applySession(currentSession);
+      if (currentSession?.user?.id) {
+        useStore.getState().fetchFeedPosts(currentSession.user.id);
+      }
+      if (mounted && (event !== 'INITIAL_SESSION' || !currentSession)) {
+        setBootReady(true);
+      }
     });
 
     return () => {
+      mounted = false;
       subscription.unsubscribe();
     };
   }, []);
@@ -268,7 +369,7 @@ export default function App() {
     }
   };
 
-  if (session === undefined) {
+  if (session === undefined || !bootReady) {
     const syncDelay =
       typeof performance !== 'undefined'
         ? `-${Math.round(performance.now()) % 2100}ms`
