@@ -1,10 +1,10 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Settings, Plus, Camera, Eye, User as UserIcon, Trash, X, MessageCircle, MapPin, Pencil, Users, ArrowLeft, UserMinus, MoreHorizontal, Search } from 'lucide-react';
 import { Profile, Post } from '@/src/types';
 import PostCard from './PostCard';
 import { supabase } from '@/src/lib/supabase';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { TransformWrapper, TransformComponent } from "react-zoom-pan-pinch";
 import { formatDate, cn } from '@/src/lib/utils';
 import UserSearchModal from './UserSearchModal';
@@ -54,11 +54,21 @@ let profileConnectionsTime: Record<string, number> = {};
 import { useStore } from '../store/useStore';
 
 export default function ProfileView({ profile, posts, isOwnProfile, currentUserId, onUserClick, onDeletePost, onLikePost, onRefetch, hasMorePosts = false, isLoadingMorePosts = false, onLoadMorePosts, preloadedConnections }: ProfileViewProps) {
+  const prefersReducedMotion = useReducedMotion();
   const { userPosts, hasUnseenRequest, markPendingRequestsAsSeen } = useStore();
   const profileRootRef = useRef<HTMLDivElement>(null);
   const postsSentinelRef = useRef<HTMLDivElement>(null);
   const onLoadMorePostsRef = useRef(onLoadMorePosts);
   onLoadMorePostsRef.current = onLoadMorePosts;
+
+  const seenPostIdsRef = useRef<Set<string>>(new Set());
+  const seenConnIdsRef = useRef<Set<string>>(new Set());
+  const prevProfileIdRef = useRef<string | undefined>(profile?.id);
+  if (prevProfileIdRef.current !== profile?.id) {
+    prevProfileIdRef.current = profile?.id;
+    seenPostIdsRef.current = new Set();
+    seenConnIdsRef.current = new Set();
+  }
   
   const isHumorBot = profile?.id === '00000000-0000-0000-0000-000000000001';
   const isAdminViewingBot = isHumorBot && currentUserId === '0f6e2346-107e-4d8e-8e7c-9ea1e74ecae2';
@@ -509,6 +519,31 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
     }
   };
 
+  const displayedPosts = isOwnProfile ? userPosts : posts;
+  const isInitialPostsWave = seenPostIdsRef.current.size === 0;
+  const isInitialConnsWave = seenConnIdsRef.current.size === 0;
+
+  useLayoutEffect(() => {
+    displayedPosts.forEach((p) => seenPostIdsRef.current.add(p.id));
+  }, [displayedPosts]);
+
+  useLayoutEffect(() => {
+    connections.forEach((c) => seenConnIdsRef.current.add(c.id));
+  }, [connections]);
+
+  const WAVE_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
+  const hasActionButtonsTier = !isOwnProfile && !isHumorBot;
+  const nameDelay = 0.04;
+  const avatarDelay = 0.095;
+  const actionsDelay = 0.15;
+  const connsHeaderDelay = hasActionButtonsTier ? 0.205 : 0.15;
+  const connsStripDelay = hasActionButtonsTier ? 0.25 : 0.195;
+  const dividerDelay = isHumorBot ? 0.15 : connsStripDelay + 0.055;
+  const basePostsDelay = dividerDelay + 0.035;
+
+  let newConnWaveCounter = 0;
+  let newPostWaveCounter = 0;
+
   return (
     <div ref={profileRootRef} className="pb-6 relative z-10">
       {/* Full Screen Image Viewer */}
@@ -592,7 +627,12 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
           />
         )}
         {/* Full Name above picture */}
-        <div className="relative w-full max-w-sm flex justify-center mb-6 select-none">
+        <motion.div
+          initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.38, delay: nameDelay, ease: WAVE_EASE }}
+          className="relative w-full max-w-sm flex justify-center mb-6 select-none"
+        >
           <div className="relative inline-flex items-center px-8 max-w-full">
             <h1 
               className={`text-3xl font-bold tracking-tight text-center truncate ${canEditProfile ? 'cursor-pointer hover:opacity-80 active:scale-95 transition-all' : ''}`}
@@ -628,7 +668,7 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
               </button>
             )}
           </div>
-        </div>
+        </motion.div>
 
         {/* Hidden inputs outside AnimatePresence so it doesn't get unmounted */}
         <input 
@@ -640,7 +680,12 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
         />
 
         {/* Profile Picture Section */}
-        <div className="relative mb-8 flex justify-center">
+        <motion.div
+          initial={prefersReducedMotion ? false : { opacity: 0, y: 12, scale: 0.97 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ duration: 0.4, delay: avatarDelay, ease: WAVE_EASE }}
+          className="relative mb-8 flex justify-center"
+        >
           <div 
             onClick={() => {
               const fullImg = localAvatarHd || profile.avatar_hd_url || localAvatar || profile.avatar_url;
@@ -726,7 +771,7 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
               </AnimatePresence>
             </div>
           )}
-        </div>
+        </motion.div>
 
         {/* Username removed for privacy */}
 
@@ -735,7 +780,13 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
           connectionStatus === null ? (
             <div className="h-[44px] mb-8 w-full max-w-xs" aria-hidden="true" />
           ) : (
-          <div className="flex space-x-3 mb-8 w-full max-w-xs relative">
+          <motion.div
+            key="profile-action-buttons"
+            initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.38, delay: actionsDelay, ease: WAVE_EASE }}
+            className="flex space-x-3 mb-8 w-full max-w-xs relative"
+          >
             {connectionStatus === 'none' && (
               <button 
                 onClick={handleRequestConnection}
@@ -815,14 +866,19 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
                   </div>
                 </>
              )}
-          </div>
+          </motion.div>
           )
         )}
 
         {/* Connections */}
         {!isHumorBot && (
           <div className="w-full mb-0 mt-4">
-          <div className="flex items-center justify-between mb-4 px-2">
+          <motion.div
+            initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.38, delay: connsHeaderDelay, ease: WAVE_EASE }}
+            className="flex items-center justify-between mb-4 px-2"
+          >
             <h3 
               onClick={() => setShowConnectionsSlide(true)}
               className="text-sm font-bold uppercase tracking-widest text-white/70 flex items-center gap-1.5 cursor-pointer hover:text-white transition-colors select-none"
@@ -854,7 +910,7 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
                 </button>
               </div>
             )}
-          </div>
+          </motion.div>
           
           {connections.length > 0 ? (
             <div
@@ -867,9 +923,21 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
               className="flex space-x-4 overflow-x-auto pb-1 px-2 -mx-4 no-scrollbar"
             >
               <div className="w-2 shrink-0"></div>
-              {connections.map((conn) => (
-                <div 
-                  key={conn.id} 
+              {connections.map((conn) => {
+                const isNewConn = !seenConnIdsRef.current.has(conn.id);
+                const connWaveIdx = isNewConn ? newConnWaveCounter++ : -1;
+                const connDelay = isNewConn
+                  ? isInitialConnsWave
+                    ? connsStripDelay + Math.min(connWaveIdx, 9) * 0.024
+                    : Math.min(connWaveIdx, 6) * 0.024
+                  : undefined;
+
+                return (
+                <motion.div 
+                  key={conn.id}
+                  initial={prefersReducedMotion || connDelay === undefined ? false : { opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={connDelay !== undefined ? { duration: 0.36, delay: connDelay, ease: WAVE_EASE } : undefined}
                   className="flex flex-col items-center shrink-0 w-16 cursor-pointer active:opacity-70 transition-opacity"
                   onClick={() => onUserClick?.(conn.id)}
                 >
@@ -883,8 +951,9 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
                     )}
                   </div>
                   <p className="text-xs text-white/70 text-center truncate w-full">{stripEmail(conn.full_name || conn.username)}</p>
-                </div>
-              ))}
+                </motion.div>
+                );
+              })}
               {isLoadingMoreConnections && (
                 <div className="flex items-center justify-center shrink-0 w-10 h-14">
                   <div className="w-4 h-4 border-2 border-white/20 border-t-white rounded-full animate-spin" />
@@ -893,20 +962,39 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
               <div className="w-2 shrink-0"></div>
             </div>
           ) : (
-             <div className="bg-white/5 border border-white/5 rounded-2xl p-6 text-center">
+             <motion.div
+               initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+               animate={{ opacity: 1, y: 0 }}
+               transition={{ duration: 0.38, delay: connsStripDelay, ease: WAVE_EASE }}
+               className="bg-white/5 border border-white/5 rounded-2xl p-6 text-center"
+             >
                <p className="text-sm text-white/40">No connections yet.</p>
-             </div>
+             </motion.div>
           )}
         </div>
         )}
 
       </div>
 
-      <div className="h-px w-full bg-white/[0.08] mt-8 mb-0" />
+      <motion.div
+        initial={prefersReducedMotion ? false : { opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.36, delay: dividerDelay, ease: WAVE_EASE }}
+        className="h-px w-full bg-white/[0.08] mt-8 mb-0"
+      />
 
       {/* Posts */}
       <div className="w-full space-y-0 pt-0">
-        {(isOwnProfile ? userPosts : posts).map((post) => (
+        {displayedPosts.map((post) => {
+          const isNewPost = !seenPostIdsRef.current.has(post.id);
+          const postWaveIdx = isNewPost ? newPostWaveCounter++ : -1;
+          const postEntranceDelay = isNewPost
+            ? isInitialPostsWave
+              ? basePostsDelay + Math.min(postWaveIdx, 5) * 0.055
+              : Math.min(postWaveIdx, 4) * 0.04
+            : undefined;
+
+          return (
           <div key={post.id} className="relative">
             <PostCard 
               post={post} 
@@ -916,14 +1004,21 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
               onLike={onLikePost}
               onRefetch={onRefetch}
               disableMountAnimation={true}
+              entranceDelay={postEntranceDelay}
             />
           </div>
-        ))}
-        {(isOwnProfile ? userPosts : posts).length === 0 && (
-          <div className="py-20 flex flex-col items-center justify-center text-white/20">
+          );
+        })}
+        {displayedPosts.length === 0 && (
+          <motion.div
+            initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4, delay: basePostsDelay, ease: WAVE_EASE }}
+            className="py-20 flex flex-col items-center justify-center text-white/20"
+          >
              <Camera size={32} className="mb-4 opacity-20" />
              <p className="text-xs uppercase tracking-widest font-medium">No moments captured</p>
-          </div>
+          </motion.div>
         )}
         {hasMorePosts && (
           <div ref={postsSentinelRef} className="h-8 w-full flex items-center justify-center">
@@ -935,12 +1030,17 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
       </div>
 
       {/* Footer text */}
-      <div className="mt-16 text-center px-8 pb-12">
+      <motion.div
+        initial={prefersReducedMotion ? false : { opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.4, delay: basePostsDelay + 0.14, ease: WAVE_EASE }}
+        className="mt-16 text-center px-8 pb-12"
+      >
         <p className="text-[10px] text-white/20 font-medium uppercase tracking-[0.2em] leading-relaxed">
           {isOwnProfile ? 'You' : (profile.full_name?.split(' ')[0] || profile.username)} entered Socium on<br/>
           <span className="text-white/40">{formatDate(profile.created_at || profile.updated_at).split(',')[0]}</span>
         </p>
-      </div>
+      </motion.div>
 
       <AnimatePresence>
         {showSearchModal && (

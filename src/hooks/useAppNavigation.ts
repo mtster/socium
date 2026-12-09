@@ -6,6 +6,8 @@ import { isPostVisibleToUser } from '../lib/visibility';
 import { ensureServiceWorkerRegistration } from '../lib/firebase';
 import { primeProfileConnectionsCache, PreloadedConnectionsInput } from '../components/profile/useConnections';
 
+let profileBundleRpcUnavailable = false;
+
 const cleanRouteId = (val: any): string => {
   if (val === null || val === undefined) return '';
   const str = String(val).trim();
@@ -369,43 +371,128 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     const isHumorBotProfile = userId === '00000000-0000-0000-0000-000000000001';
     const isRelApplicable = Boolean(currentUserId && currentUserId !== userId && !isHumorBotProfile);
 
-    const [profileRes, postsRes, connRes, relRes, connsPreviewRes, oldTargetRes] = await Promise.all([
-      supabase.from('profiles').select('*').eq('id', userId).single(),
-      initialQuery.order('created_at', { ascending: false }).limit(PROFILE_POSTS_PAGE_SIZE),
-      needsConnCheck
-        ? supabase
-            .from('connections')
-            .select('connection_id')
-            .eq('user_id', userId)
-            .eq('connection_id', currentUserId)
-            .maybeSingle()
-        : Promise.resolve({ data: { connection_id: userId } }),
-      isRelApplicable && userId !== ADMIN_ID
-        ? supabase
-            .from('connection_requests')
-            .select('*')
-            .or(`and(requester_id.eq.${currentUserId},receiver_id.eq.${userId}),and(requester_id.eq.${userId},receiver_id.eq.${currentUserId})`)
-            .maybeSingle()
-        : Promise.resolve({ data: null }),
-      !isHumorBotProfile
-        ? supabase
-            .from('connections')
-            .select('connection_id, profiles!connection_id(id, full_name, username, avatar_url)', { count: 'exact' })
-            .eq('user_id', userId)
-            .neq('connection_id', userId)
-            .order('created_at', { ascending: false })
-            .range(0, INITIAL_CONNS_LIMIT - 1)
-        : Promise.resolve({ data: [], count: 0 }),
-      isKnownOlderThanWeek ? fetchSingleTargetPost() : Promise.resolve({ data: null })
-    ]);
+    let pData: Profile | null = null;
+    let isConnection = false;
+    let rawRows: any[] = [];
+    let hasMorePosts = false;
+    let cursorCreatedAt: string | null = null;
+    let relData: any = null;
+    let connList: any[] = [];
+    let connTotal = 0;
+    let connOffset = 0;
+    let oldTargetRow: any = null;
+    let usedSingleRpc = false;
 
-    if (viewingProfileIdRef.current !== userId) return;
+    if (!profileBundleRpcUnavailable) {
+      try {
+        const rpcRes = await supabase.rpc('get_profile_bundle', {
+          p_profile_id: userId,
+          p_viewer_id: currentUserId || null,
+          p_posts_limit: PROFILE_POSTS_PAGE_SIZE,
+          p_conns_limit: INITIAL_CONNS_LIMIT,
+          p_target_post_id: pendingPostId || null,
+        });
 
-    const { data: pData, error } = profileRes;
-    if (error || !pData) {
-      console.error('Profile not found:', error);
+        if (viewingProfileIdRef.current !== userId) return;
+
+        if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+          const bundle: any = rpcRes.data;
+          usedSingleRpc = true;
+          pData = bundle.profile || null;
+          isConnection = Boolean(bundle.is_connection);
+          rawRows = Array.isArray(bundle.posts) ? bundle.posts : [];
+          cursorCreatedAt =
+            bundle.cursor_created_at ||
+            (rawRows.length > 0 ? rawRows[rawRows.length - 1].created_at : null);
+          hasMorePosts = Boolean(bundle.has_more_posts);
+          relData = bundle.relationship || null;
+          connList = Array.isArray(bundle.connections) ? bundle.connections : [];
+          connTotal =
+            typeof bundle.connections_total_count === 'number'
+              ? bundle.connections_total_count
+              : connList.length;
+          connOffset = connList.length;
+          oldTargetRow = bundle.target_post || null;
+        } else if (rpcRes.error) {
+          const msg = rpcRes.error.message || '';
+          if (
+            rpcRes.error.code === 'PGRST202' ||
+            rpcRes.error.code === '42883' ||
+            /get_profile_bundle|does not exist|Could not find the function/i.test(msg)
+          ) {
+            profileBundleRpcUnavailable = true;
+          }
+          console.warn('[useAppNavigation] get_profile_bundle RPC fallback:', msg);
+        }
+      } catch (rpcErr) {
+        console.warn('[useAppNavigation] get_profile_bundle exception, falling back:', rpcErr);
+      }
+    }
+
+    if (!usedSingleRpc) {
+      const [profileRes, postsRes, connRes, relRes, connsPreviewRes, oldTargetRes] = await Promise.all([
+        supabase.from('profiles').select('*').eq('id', userId).single(),
+        initialQuery.order('created_at', { ascending: false }).limit(PROFILE_POSTS_PAGE_SIZE),
+        needsConnCheck
+          ? supabase
+              .from('connections')
+              .select('connection_id')
+              .eq('user_id', userId)
+              .eq('connection_id', currentUserId)
+              .maybeSingle()
+          : Promise.resolve({ data: { connection_id: userId } }),
+        isRelApplicable && userId !== ADMIN_ID
+          ? supabase
+              .from('connection_requests')
+              .select('*')
+              .or(`and(requester_id.eq.${currentUserId},receiver_id.eq.${userId}),and(requester_id.eq.${userId},receiver_id.eq.${currentUserId})`)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+        !isHumorBotProfile
+          ? supabase
+              .from('connections')
+              .select('connection_id, profiles!connection_id(id, full_name, username, avatar_url)', { count: 'exact' })
+              .eq('user_id', userId)
+              .neq('connection_id', userId)
+              .order('created_at', { ascending: false })
+              .range(0, INITIAL_CONNS_LIMIT - 1)
+          : Promise.resolve({ data: [], count: 0 }),
+        isKnownOlderThanWeek ? fetchSingleTargetPost() : Promise.resolve({ data: null })
+      ]);
+
+      if (viewingProfileIdRef.current !== userId) return;
+
+      if (profileRes.error || !profileRes.data) {
+        console.error('Profile not found:', profileRes.error);
+        setViewingProfileData({
+          profile: { id: userId, username: 'Unknown User', full_name: 'Unknown User', avatar_url: null, bio: null, updated_at: new Date().toISOString() },
+          posts: [],
+          hasMorePosts: false,
+          cursorCreatedAt: null,
+          isConnection: false
+        });
+        return;
+      }
+
+      pData = profileRes.data;
+      isConnection = !!connRes?.data;
+      rawRows = postsRes.data || [];
+      cursorCreatedAt = rawRows.length > 0 ? rawRows[rawRows.length - 1].created_at : null;
+      hasMorePosts = rawRows.length === PROFILE_POSTS_PAGE_SIZE;
+      relData = relRes?.data || null;
+
+      const rawConns = connsPreviewRes?.data || [];
+      connList = rawConns.map((c: any) => c.profiles).filter(Boolean);
+      connTotal = typeof (connsPreviewRes as any)?.count === 'number'
+        ? (connsPreviewRes as any).count
+        : connList.length;
+      connOffset = rawConns.length;
+      oldTargetRow = oldTargetRes?.data || null;
+    }
+
+    if (!pData) {
       setViewingProfileData({
-        profile: { id: userId, username: 'Unknown User', full_name: 'Unknown User', avatar_url: null, updated_at: new Date().toISOString() },
+        profile: { id: userId, username: 'Unknown User', full_name: 'Unknown User', avatar_url: null, bio: null, updated_at: new Date().toISOString() },
         posts: [],
         hasMorePosts: false,
         cursorCreatedAt: null,
@@ -413,11 +500,6 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       });
       return;
     }
-
-    const isConnection = !!connRes?.data;
-    const rawRows = postsRes.data || [];
-    let cursorCreatedAt: string | null = rawRows.length > 0 ? rawRows[rawRows.length - 1].created_at : null;
-    let hasMorePosts = rawRows.length === PROFILE_POSTS_PAGE_SIZE;
 
     const mapPostRow = (p: any) => ({
       ...p,
@@ -442,7 +524,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
 
     if (pendingPostId && !finalPosts.some((p: any) => p.id === pendingPostId) && hasMorePosts) {
       try {
-        let singleTargetRow = oldTargetRes?.data || null;
+        let singleTargetRow = oldTargetRow || null;
 
         if (!resolvedCreatedAt && !singleTargetRow) {
           const { data: targetMeta } = await fetchSingleTargetPost();
@@ -506,11 +588,11 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
 
     if (viewingProfileIdRef.current !== userId) return;
 
-    // Resolve connectionStatus & initial 10 connections from the single parallel wave
+    // Resolve connectionStatus & initial 10 connections from the single request / parallel wave
     let resolvedConnStatus: string | null = null;
     let resolvedConnId: string | null = null;
     if (isRelApplicable) {
-      const rel = relRes?.data;
+      const rel = relData;
       if (userId === ADMIN_ID) {
         resolvedConnStatus = 'accepted';
       } else if (!rel) {
@@ -527,12 +609,6 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       }
     }
 
-    const rawConns = connsPreviewRes?.data || [];
-    const connList = rawConns.map((c: any) => c.profiles).filter(Boolean);
-    const connTotal = typeof (connsPreviewRes as any)?.count === 'number'
-      ? (connsPreviewRes as any).count
-      : connList.length;
-    const connOffset = rawConns.length;
     const connHasMore = connOffset === INITIAL_CONNS_LIMIT && connOffset < connTotal;
 
     const preloadedConnections: PreloadedConnectionsInput = {

@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { useStore } from '@/src/store/useStore';
 import { Profile } from '@/src/types';
 import { ChatListItemType } from '@/src/types/chat';
@@ -24,6 +24,8 @@ interface ChatProps {
 }
 
 export default function Chat({ currentUserId, initialActiveChat, onCloseChat, onActiveChatChange, onChatStateChange }: ChatProps) {
+  const prefersReducedMotion = useReducedMotion();
+  const seenRowKeysRef = useRef<Set<string>>(new Set());
   const { 
     chats, 
     loading, 
@@ -256,6 +258,13 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
 
   const displayedChats = isSearchMode ? searchResults : chats;
   const activeListLoading = isSearchMode ? searching : loading;
+  const rowPrefix = isSearchMode ? 's' : 'b';
+  const isInitialChatBatch = seenRowKeysRef.current.size === 0;
+  let newChatRowCounter = 0;
+
+  useLayoutEffect(() => {
+    seenRowKeysRef.current = new Set(displayedChats.map(c => `${rowPrefix}-${c.id}`));
+  }, [displayedChats, rowPrefix]);
 
   return (
     <div className="flex flex-col h-full bg-black overflow-hidden relative">
@@ -310,15 +319,31 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
           </AnimatePresence>
 
           {!activeListLoading && displayedChats.length === 0 ? (
-            <div className="p-8 text-center text-white/40 text-sm">No chats found</div>
+            <motion.div
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+              className="p-8 text-center text-white/40 text-sm"
+            >
+              No chats found
+            </motion.div>
           ) : (
             displayedChats.map(rawChat => {
               const latestCached = chats.find(x => x.id === rawChat.id);
               const c = latestCached || rawChat;
               const isUnread = inboxStates?.[c.id] === false || (inboxStates?.[c.id] === undefined && c.unreadCount !== undefined && c.unreadCount > 0);
+              const rowKey = `${rowPrefix}-${c.id}`;
+              const isNewRow = !seenRowKeysRef.current.has(rowKey);
+              const waveIdx = isNewRow ? newChatRowCounter++ : -1;
+              const rowDelay = isNewRow
+                ? (isInitialChatBatch ? 0.03 : 0) + Math.min(waveIdx, 11) * 0.036
+                : undefined;
               return (
-              <button 
-                key={c.id} 
+              <motion.button 
+                key={rowKey}
+                initial={prefersReducedMotion || rowDelay === undefined ? false : { opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={rowDelay !== undefined ? { duration: 0.36, delay: rowDelay, ease: [0.22, 1, 0.36, 1] } : undefined}
                 onClick={() => {
                   markChatAsSeenOptimistically(c.id);
                   setActiveChat(c);
@@ -366,7 +391,7 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
                    {c.lastMessage && <div className="shrink-0 text-[10px] text-white/30">{new Date(c.lastMessage.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}</div>}
                    {isUnread ? <div className="w-2.5 h-2.5 bg-white rounded-full" /> : null}
                  </div>
-              </button>
+              </motion.button>
               );
             })
           )}

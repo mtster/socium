@@ -553,9 +553,10 @@ export default function App() {
                  }`}
                >
                  {profile ? (
-                   <ProfileView 
-                     profile={profile} 
-                     posts={userPosts} 
+                   <React.Fragment key={`own-${profile.id}`}>
+                     <ProfileView 
+                       profile={profile} 
+                       posts={userPosts} 
                      isOwnProfile={true}
                      currentUserId={session.user.id}
                      onUserClick={handleUserClick}
@@ -566,6 +567,7 @@ export default function App() {
                      isLoadingMorePosts={isFetchingMoreUserPosts}
                      onLoadMorePosts={() => fetchMoreUserPosts(session.user.id, session.user.id)}
                    />
+                   </React.Fragment>
                  ) : (
                    <div className="relative min-h-full">
                       <div className="feed-breathing-loader" role="status" aria-label="Loading profile">
@@ -649,7 +651,7 @@ export default function App() {
                        key={viewingProfileData.profile.id}
                        initial={{ opacity: 0 }}
                        animate={{ opacity: 1 }}
-                       transition={{ duration: 0.2, ease: 'easeOut' }}
+                       transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
                        className="text-xl font-bold tracking-tight truncate"
                      >
                        {(() => {
@@ -666,12 +668,7 @@ export default function App() {
                </div>
                
                {viewingProfileData ? (
-                 <motion.div
-                   key={`loaded-${viewingProfileData.profile.id}`}
-                   initial={{ opacity: 0, y: 10 }}
-                   animate={{ opacity: 1, y: 0 }}
-                   transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-                 >
+                 <React.Fragment key={`other-${viewingProfileData.profile.id}`}>
                    <ProfileView 
                      profile={viewingProfileData.profile} 
                      posts={viewingProfileData.posts} 
@@ -712,7 +709,7 @@ export default function App() {
                      onLoadMorePosts={loadMoreOtherProfilePosts}
                      preloadedConnections={viewingProfileData.preloadedConnections}
                    />
-                 </motion.div>
+                 </React.Fragment>
                ) : (
                  <div className="relative w-full min-h-[240px]">
                    <div className="feed-breathing-loader" role="status" aria-label="Loading profile">

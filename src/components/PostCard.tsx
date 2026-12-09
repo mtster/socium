@@ -4,7 +4,7 @@ import { Heart, MessageCircle, Send, MoreHorizontal, Trash, Edit2, X, ChevronRig
 import { TransformWrapper, TransformComponent } from "react-zoom-pan-pinch";
 import { Post } from '@/src/types';
 import { formatDate, cn, renderClickableAndMentionText } from '@/src/lib/utils';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import CommentsModal from './CommentsModal';
 import EditPostModal from './EditPostModal';
 import { PostGallery } from './feed/PostGallery';
@@ -31,6 +31,7 @@ interface PostCardProps {
   onUserClick?: (userId: string) => void;
   onRefetch?: () => void;
   disableMountAnimation?: boolean;
+  entranceDelay?: number;
 }
 
 
@@ -67,7 +68,8 @@ async function fetchLikesPage(postId: string, from: number, to: number) {
     .range(from, to);
 }
 
-export default function PostCard({ post, currentUserId, onLike, onDelete, onUserClick, onRefetch, disableMountAnimation = false }: PostCardProps) {
+export default function PostCard({ post, currentUserId, onLike, onDelete, onUserClick, onRefetch, disableMountAnimation = false, entranceDelay }: PostCardProps) {
+  const prefersReducedMotion = useReducedMotion();
   const { setSharePost } = useStore();
   const [showMenu, setShowMenu] = useState(false);
   const [showComments, setShowComments] = useState(false);
@@ -248,8 +250,17 @@ export default function PostCard({ post, currentUserId, onLike, onDelete, onUser
     <>
       <motion.div 
         id={`post-card-${post.id}`}
-        initial={disableMountAnimation ? false : { opacity: 0, y: 20 }}
+        initial={
+          prefersReducedMotion || (disableMountAnimation && entranceDelay === undefined)
+            ? false
+            : { opacity: 0, y: entranceDelay !== undefined ? 12 : 20 }
+        }
         animate={{ opacity: 1, y: 0 }}
+        transition={
+          entranceDelay !== undefined
+            ? { duration: 0.42, delay: entranceDelay, ease: [0.22, 1, 0.36, 1] }
+            : { duration: 0.32, ease: [0.22, 1, 0.36, 1] }
+        }
         className="bg-black relative py-6"
       >
         {/* Header */}
