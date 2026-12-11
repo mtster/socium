@@ -114,7 +114,10 @@
 
 .socium-boot-screen {
   position: fixed;
-  inset: 0;
+  top: var(--boot-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--boot-height, 100dvh);
   z-index: 999;
   background-color: #000000;
   display: flex;
@@ -123,6 +126,15 @@
   padding: 0 24px;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.socium-boot-screen::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background-color: #000000;
+  z-index: -1;
+  pointer-events: none;
 }
 
 .socium-wordmark {

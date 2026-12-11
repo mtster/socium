@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-visual" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-visual" />
     <title>Socium</title>
     <meta name="theme-color" content="#000000" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -10,6 +10,25 @@
     <meta name="apple-mobile-web-app-title" content="Socium" />
     <link rel="manifest" href="/manifest.json" />
     <link rel="apple-touch-icon" href="/icon-512.png" />
+    <script>
+      (function () {
+        function syncBootViewport() {
+          var vv = window.visualViewport;
+          var h = vv ? vv.height : window.innerHeight;
+          var t = vv ? vv.offsetTop : 0;
+          var root = document.documentElement;
+          if (h > 0) root.style.setProperty('--boot-height', h + 'px');
+          root.style.setProperty('--boot-top', t + 'px');
+        }
+        syncBootViewport();
+        if (window.requestAnimationFrame) window.requestAnimationFrame(syncBootViewport);
+        window.addEventListener('resize', syncBootViewport, { passive: true });
+        if (window.visualViewport) {
+          window.visualViewport.addEventListener('resize', syncBootViewport, { passive: true });
+          window.visualViewport.addEventListener('scroll', syncBootViewport, { passive: true });
+        }
+      })();
+    </script>
     <style>
       html, body {
         margin: 0;
@@ -19,7 +38,10 @@
       }
       .socium-boot-screen {
         position: fixed;
-        inset: 0;
+        top: var(--boot-top, 0px);
+        left: 0;
+        right: 0;
+        height: var(--boot-height, 100dvh);
         z-index: 999;
         background-color: #000000;
         display: flex;
@@ -28,6 +50,14 @@
         padding: 0 24px;
         user-select: none;
         -webkit-user-select: none;
+      }
+      .socium-boot-screen::before {
+        content: "";
+        position: fixed;
+        inset: 0;
+        background-color: #000000;
+        z-index: -1;
+        pointer-events: none;
       }
       .socium-wordmark {
         position: relative;
