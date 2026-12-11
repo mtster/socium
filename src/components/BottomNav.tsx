@@ -18,7 +18,9 @@ interface BottomNavProps {
 
 const BottomNav = ({ activeTab, setActiveTab, unreadCount = 0, floatingAvatar, setFloatingAvatar, showFirstTimeChatDot = false, activeVibeInitiatorProfile, onClearVibeBubble }: BottomNavProps) => {
   const { pendingRequestsCount, hasUnseenRequest, feedUnseenCount } = useStore();
+  const pointerStartRef = React.useRef<{ tabId: string; x: number; y: number; pointerId: number } | null>(null);
   const lastPointerNavRef = React.useRef<{ tabId: string; at: number } | null>(null);
+  const suppressNextClickAtRef = React.useRef<number>(0);
 
   const tabs = [
     { id: 'feed', icon: Home, label: 'Feed' },
@@ -50,12 +52,51 @@ const BottomNav = ({ activeTab, setActiveTab, unreadCount = 0, floatingAvatar, s
               type="button"
               onPointerDown={(e) => {
                 if (e.pointerType === 'mouse' && e.button !== 0) return;
+                // Ignore touches starting right at the bottom edge (iPhone Home Indicator swipe-up zone)
+                if (e.pointerType === 'touch' && typeof window !== 'undefined' && window.innerHeight - e.clientY <= 16) {
+                  pointerStartRef.current = null;
+                  suppressNextClickAtRef.current = performance.now();
+                  return;
+                }
+                pointerStartRef.current = {
+                  tabId: tab.id,
+                  x: e.clientX,
+                  y: e.clientY,
+                  pointerId: e.pointerId,
+                };
+              }}
+              onPointerMove={(e) => {
+                const start = pointerStartRef.current;
+                if (!start || start.pointerId !== e.pointerId) return;
+                const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+                if (dist > 10 || start.y - e.clientY > 8) {
+                  pointerStartRef.current = null;
+                  suppressNextClickAtRef.current = performance.now();
+                }
+              }}
+              onPointerCancel={() => {
+                pointerStartRef.current = null;
+                suppressNextClickAtRef.current = performance.now();
+              }}
+              onPointerUp={(e) => {
+                const start = pointerStartRef.current;
+                pointerStartRef.current = null;
+                if (!start || start.tabId !== tab.id || start.pointerId !== e.pointerId) return;
+                const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+                if (dist > 10 || start.y - e.clientY > 8) {
+                  suppressNextClickAtRef.current = performance.now();
+                  return;
+                }
                 lastPointerNavRef.current = { tabId: tab.id, at: performance.now() };
                 activateTab(tab.id);
               }}
               onClick={() => {
+                const now = performance.now();
+                if (now - suppressNextClickAtRef.current < 800) {
+                  return;
+                }
                 const recent = lastPointerNavRef.current;
-                if (recent && recent.tabId === tab.id && performance.now() - recent.at < 600) {
+                if (recent && recent.tabId === tab.id && now - recent.at < 600) {
                   lastPointerNavRef.current = null;
                   return;
                 }
@@ -86,6 +127,7 @@ const BottomNav = ({ activeTab, setActiveTab, unreadCount = 0, floatingAvatar, s
                       exit={{ opacity: 0, scale: 0.5, y: -20 }}
                       className="absolute z-50 rounded-full border-2 border-black overflow-hidden bg-black/50 shadow-2xl w-10 h-10 flex items-center justify-center cursor-pointer"
                       onPointerDown={(e) => e.stopPropagation()}
+                      onPointerUp={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (onClearVibeBubble) onClearVibeBubble();
@@ -106,6 +148,7 @@ const BottomNav = ({ activeTab, setActiveTab, unreadCount = 0, floatingAvatar, s
                       exit={{ opacity: 0, scale: 0.5, y: -20 }}
                       className="absolute z-50 rounded-full border-2 border-black overflow-hidden bg-black/50 shadow-2xl w-10 h-10 flex items-center justify-center"
                       onPointerDown={(e) => e.stopPropagation()}
+                      onPointerUp={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (setFloatingAvatar) setFloatingAvatar(null);

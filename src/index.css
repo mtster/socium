@@ -120,14 +120,16 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: env(safe-area-inset-top) 24px env(safe-area-inset-bottom);
+  padding: 0 24px;
   user-select: none;
   -webkit-user-select: none;
 }
 
 .socium-wordmark {
   position: relative;
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   font-size: clamp(1.5rem, 6.2vw, 3.25rem);
   font-weight: 600;
@@ -141,7 +143,7 @@
 .socium-wordmark-text {
   position: relative;
   z-index: 1;
-  display: inline-block;
+  display: block;
   color: transparent;
   -webkit-text-fill-color: transparent;
   background-image: linear-gradient(
@@ -165,13 +167,16 @@
   position: absolute;
   inset: 0;
   padding-left: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   filter: blur(10px);
   opacity: 0.45;
   pointer-events: none;
 }
 
 .socium-wordmark-glow {
-  display: inline-block;
+  display: block;
   color: transparent;
   -webkit-text-fill-color: transparent;
   background-image: linear-gradient(
