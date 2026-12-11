@@ -150,6 +150,7 @@
   padding-left: clamp(0.42em, 1.6vw, 0.62em);
   text-transform: uppercase;
   white-space: nowrap;
+  transform: translateY(var(--boot-offset-y, 0px));
 }
 
 .socium-wordmark-text {

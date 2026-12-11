@@ -19,6 +19,16 @@
           var root = document.documentElement;
           if (h > 0) root.style.setProperty('--boot-height', h + 'px');
           root.style.setProperty('--boot-top', t + 'px');
+          var ua = navigator.userAgent || '';
+          var isIOS = /iP(ad|hone|od)/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+          var offsetY = 0;
+          if (isIOS && h > 0) {
+            var screenDiff = (window.screen && window.screen.height > h) ? (window.screen.height - h) : 0;
+            var baseOptical = h * 0.021;
+            var chromeComp = screenDiff > 0 ? Math.min(4, screenDiff * 0.05) : 0;
+            offsetY = -Math.round(Math.min(22, Math.max(14, baseOptical + chromeComp)));
+          }
+          root.style.setProperty('--boot-offset-y', offsetY + 'px');
         }
         syncBootViewport();
         if (window.requestAnimationFrame) window.requestAnimationFrame(syncBootViewport);
@@ -72,6 +82,7 @@
         padding-left: clamp(0.42em, 1.6vw, 0.62em);
         text-transform: uppercase;
         white-space: nowrap;
+        transform: translateY(var(--boot-offset-y, 0px));
       }
       .socium-wordmark-text {
         position: relative;
