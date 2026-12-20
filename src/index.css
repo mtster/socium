@@ -324,12 +324,17 @@
 }
 
 .maplibregl-map {
-  background: #000000;
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  background: #12151b;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 
 .maplibregl-canvas {
   outline: none;
+  display: block;
 }
 
 .maplibregl-ctrl-attrib {

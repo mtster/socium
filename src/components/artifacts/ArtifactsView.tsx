@@ -53,9 +53,135 @@ const FILTERS: { id: ArtifactFilter; label: string }[] = [
 
 const OPENFREEMAP_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
 
-// Required by MapLibre GL v6 ESM under Vite so tile decoding worker starts reliably
-if (typeof window !== 'undefined' && typeof maplibregl.setWorkerUrl === 'function') {
-  maplibregl.setWorkerUrl(maplibreWorkerUrl);
+// Ensure MapLibre GL v6 ESM worker URL is registered before any Map instance initializes
+function ensureMapLibreWorkerUrl() {
+  if (typeof window !== 'undefined' && typeof maplibregl.setWorkerUrl === 'function') {
+    if (!maplibregl.getWorkerUrl?.()) {
+      maplibregl.setWorkerUrl(maplibreWorkerUrl);
+    }
+  }
+}
+
+ensureMapLibreWorkerUrl();
+
+let cachedDarkStylePromise: Promise<maplibregl.StyleSpecification> | null = null;
+
+/**
+ * Restyles OpenFreeMap's dark vector JSON before handing it to MapLibre so
+ * land, water, parks, buildings, roads, borders, and labels are unmistakably
+ * legible on OLED mobile displays without any runtime styledata loop.
+ */
+function applySociumDarkPalette(rawStyle: maplibregl.StyleSpecification): maplibregl.StyleSpecification {
+  const layers = Array.isArray(rawStyle.layers) ? rawStyle.layers : [];
+  const nextLayers = layers.map((layer: any) => {
+    const paint = { ...(layer.paint || {}) };
+    const id: string = layer.id || '';
+
+    if (layer.type === 'background') {
+      paint['background-color'] = '#12151b';
+    } else if (id === 'water' && layer.type === 'fill') {
+      paint['fill-color'] = '#1d2b3c';
+    } else if (id === 'waterway' && layer.type === 'line') {
+      paint['line-color'] = '#26384d';
+    } else if (id === 'landcover_ice_shelf' && layer.type === 'fill') {
+      paint['fill-color'] = '#1d222b';
+    } else if (id === 'landcover_glacier' && layer.type === 'fill') {
+      paint['fill-color'] = '#232934';
+    } else if (id === 'landuse_residential' && layer.type === 'fill') {
+      paint['fill-color'] = '#181c24';
+      paint['fill-opacity'] = 0.65;
+    } else if (id === 'landuse_park' && layer.type === 'fill') {
+      paint['fill-color'] = '#18241e';
+    } else if (id === 'landcover_wood' && layer.type === 'fill') {
+      paint['fill-color'] = '#15201b';
+    } else if (id === 'building' && layer.type === 'fill') {
+      paint['fill-color'] = '#1e222b';
+      paint['fill-outline-color'] = '#2f3644';
+    } else if (id === 'aeroway-area' && layer.type === 'fill') {
+      paint['fill-color'] = '#1a1e26';
+    } else if (id === 'aeroway-taxiway' && layer.type === 'line') {
+      paint['line-color'] = '#39414f';
+    } else if (id === 'aeroway-runway-casing' && layer.type === 'line') {
+      paint['line-color'] = '#2a303b';
+    } else if (id === 'aeroway-runway' && layer.type === 'line') {
+      paint['line-color'] = '#495263';
+    } else if (id === 'road_area_pier' && layer.type === 'fill') {
+      paint['fill-color'] = '#1e222b';
+    } else if (id === 'road_pier' && layer.type === 'line') {
+      paint['line-color'] = '#38404d';
+    } else if (id === 'highway_path' && layer.type === 'line') {
+      paint['line-color'] = '#343b47';
+    } else if (id === 'highway_minor' && layer.type === 'line') {
+      paint['line-color'] = '#3a414d';
+      paint['line-opacity'] = 0.95;
+    } else if (id === 'highway_major_casing' && layer.type === 'line') {
+      paint['line-color'] = '#262b35';
+    } else if (id === 'highway_major_inner' && layer.type === 'line') {
+      paint['line-color'] = '#525b6a';
+    } else if (id === 'highway_major_subtle' && layer.type === 'line') {
+      paint['line-color'] = '#4c5666';
+    } else if (id === 'highway_motorway_casing' && layer.type === 'line') {
+      paint['line-color'] = '#2c3340';
+    } else if (id === 'highway_motorway_inner' && layer.type === 'line') {
+      paint['line-color'] = '#697487';
+    } else if (id === 'highway_motorway_subtle' && layer.type === 'line') {
+      paint['line-color'] = '#545f70';
+    } else if (id.startsWith('railway') && !id.includes('dashline') && layer.type === 'line') {
+      paint['line-color'] = '#404857';
+    } else if (id === 'boundary_state' && layer.type === 'line') {
+      paint['line-color'] = '#525d6e';
+    } else if (id.startsWith('boundary_country') && layer.type === 'line') {
+      paint['line-color'] = '#667387';
+    } else if (layer.type === 'symbol' && id.startsWith('place_country')) {
+      paint['text-color'] = '#e2e8f0';
+      paint['text-halo-color'] = 'rgba(12,15,20,0.92)';
+    } else if (layer.type === 'symbol' && id.startsWith('place_')) {
+      paint['text-color'] = '#cbd5e1';
+      paint['text-halo-color'] = 'rgba(12,15,20,0.92)';
+    } else if (layer.type === 'symbol' && id.startsWith('highway_name_')) {
+      paint['text-color'] = '#a6b1c2';
+      paint['text-halo-color'] = 'rgba(12,15,20,0.92)';
+    } else if (id === 'water_name' && layer.type === 'symbol') {
+      paint['text-color'] = '#8da7c7';
+      paint['text-halo-color'] = 'rgba(12,15,20,0.85)';
+    }
+
+    return { ...layer, paint };
+  });
+
+  // Remove unused raster shaded source if no layer references it
+  const usedSources = new Set(nextLayers.map((l: any) => l.source).filter(Boolean));
+  const nextSources: Record<string, any> = {};
+  for (const [key, value] of Object.entries(rawStyle.sources || {})) {
+    if (usedSources.has(key)) nextSources[key] = value;
+  }
+
+  return {
+    ...rawStyle,
+    sources: nextSources,
+    layers: nextLayers as maplibregl.StyleSpecification['layers'],
+  };
+}
+
+function loadDarkMapStyle(): Promise<maplibregl.StyleSpecification> {
+  if (!cachedDarkStylePromise) {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+    cachedDarkStylePromise = fetch(OPENFREEMAP_DARK_STYLE_URL, { signal: controller.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error(`Map style request failed (${res.status})`);
+        return res.json();
+      })
+      .then((json) => applySociumDarkPalette(json as maplibregl.StyleSpecification))
+      .catch((err) => {
+        cachedDarkStylePromise = null;
+        throw err;
+      })
+      .finally(() => {
+        window.clearTimeout(timeoutId);
+      });
+  }
+  return cachedDarkStylePromise;
 }
 
 function readCachedCoords(): { lat: number; lng: number } | null {
@@ -187,6 +313,8 @@ export default function ArtifactsView({
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingArtifact, setEditingArtifact] = useState<ArtifactDetail | null>(null);
   const [mapReady, setMapReady] = useState(false);
+  const [mapError, setMapError] = useState<string | null>(null);
+  const [mapRetryKey, setMapRetryKey] = useState(0);
 
   // Fetch artifacts for padded bounding box with zero redundant calls
   const fetchArtifactsForMap = useCallback(
@@ -361,62 +489,135 @@ export default function ArtifactsView({
     };
   }, [isActive, requestUserLocation, fetchArtifactsForMap]);
 
-  // Initialize MapLibre once
+  // Initialize MapLibre once with pre-restyled high-contrast dark vector style
   useEffect(() => {
-    if (!mapContainerRef.current || mapRef.current) return;
+    const container = mapContainerRef.current;
+    if (!container || mapRef.current) return;
 
-    const initialCoords = readCachedCoords();
-    const map = new maplibregl.Map({
-      container: mapContainerRef.current,
-      style: OPENFREEMAP_DARK_STYLE_URL,
-      center: initialCoords ? [initialCoords.lng, initialCoords.lat] : DEFAULT_CENTER,
-      zoom: initialCoords ? DEFAULT_USER_ZOOM : DEFAULT_WORLD_ZOOM,
-      minZoom: 1.5,
-      maxZoom: 19,
-      pitchWithRotate: false,
-      dragRotate: false,
-      touchPitch: false,
-      attributionControl: { compact: false },
-    });
+    let cancelled = false;
+    let mapInstance: maplibregl.Map | null = null;
+    let resizeObserver: ResizeObserver | null = null;
+    let handleContextLost: ((e: Event) => void) | null = null;
+    let handleContextRestored: (() => void) | null = null;
+    let handleVisibilityChange: (() => void) | null = null;
+    let canvasEl: HTMLCanvasElement | null = null;
 
-    map.touchZoomRotate.disableRotation();
-    mapRef.current = map;
+    setMapError(null);
+    ensureMapLibreWorkerUrl();
 
-    map.on('load', () => {
-      try {
-        const layers = map.getStyle()?.layers || [];
-        for (const layer of layers) {
-          if (layer.type === 'background') {
-            map.setPaintProperty(layer.id, 'background-color', '#000000');
-          } else if (layer.id === 'water' && layer.type === 'fill') {
-            map.setPaintProperty(layer.id, 'fill-color', '#080a0d');
+    loadDarkMapStyle()
+      .then((styledSpec) => {
+        if (cancelled || !mapContainerRef.current || mapRef.current) return;
+
+        ensureMapLibreWorkerUrl();
+        const initialCoords = userCoordsRef.current || readCachedCoords();
+        const map = new maplibregl.Map({
+          container: mapContainerRef.current,
+          style: styledSpec,
+          center: initialCoords ? [initialCoords.lng, initialCoords.lat] : DEFAULT_CENTER,
+          zoom: initialCoords ? DEFAULT_USER_ZOOM : DEFAULT_WORLD_ZOOM,
+          minZoom: 1.5,
+          maxZoom: 19,
+          pitchWithRotate: false,
+          dragRotate: false,
+          touchPitch: false,
+          attributionControl: { compact: false },
+        });
+
+        map.touchZoomRotate.disableRotation();
+        mapInstance = map;
+        mapRef.current = map;
+
+        canvasEl = map.getCanvas();
+        handleContextLost = (e: Event) => {
+          e.preventDefault();
+          console.warn('MapLibre WebGL context lost');
+        };
+        handleContextRestored = () => {
+          if (mapRef.current) {
+            mapRef.current.resize();
+            mapRef.current.triggerRepaint();
           }
+        };
+        canvasEl.addEventListener('webglcontextlost', handleContextLost, false);
+        canvasEl.addEventListener('webglcontextrestored', handleContextRestored, false);
+
+        const markReadyAndFetch = () => {
+          if (cancelled || !mapRef.current) return;
+          mapRef.current.resize();
+          mapRef.current.triggerRepaint();
+          setMapReady(true);
+          fetchArtifactsForMap({ force: true });
+        };
+
+        map.once('style.load', markReadyAndFetch);
+        map.on('load', () => {
+          markReadyAndFetch();
+        });
+
+        map.on('error', (e) => {
+          const msg = e?.error?.message || String(e?.error || '');
+          // Ignore non-fatal missing sprite dots (e.g., circle-11) or individual tile aborts
+          if (msg && !msg.includes('circle-11') && !msg.includes('AbortError')) {
+            console.error('MapLibre error:', e?.error || e);
+          }
+          if (/worker failed|webgl|failed to initialize/i.test(msg)) {
+            setMapError('Unable to load the map engine. Tap to retry.');
+          }
+        });
+
+        const handleMoveEnd = () => {
+          if (moveDebounceRef.current) {
+            window.clearTimeout(moveDebounceRef.current);
+          }
+          moveDebounceRef.current = window.setTimeout(() => {
+            fetchArtifactsForMap();
+          }, MOVEEND_DEBOUNCE_MS);
+        };
+
+        map.on('moveend', handleMoveEnd);
+
+        if (typeof ResizeObserver !== 'undefined' && mapContainerRef.current) {
+          resizeObserver = new ResizeObserver(() => {
+            if (mapRef.current) {
+              mapRef.current.resize();
+            }
+          });
+          resizeObserver.observe(mapContainerRef.current);
         }
-      } catch {}
-      map.resize();
-      setMapReady(true);
-      fetchArtifactsForMap({ force: true });
-    });
 
-    map.on('error', (e) => {
-      console.error('MapLibre error:', e?.error || e);
-    });
-
-    const handleMoveEnd = () => {
-      if (moveDebounceRef.current) {
-        window.clearTimeout(moveDebounceRef.current);
-      }
-      moveDebounceRef.current = window.setTimeout(() => {
-        fetchArtifactsForMap();
-      }, MOVEEND_DEBOUNCE_MS);
-    };
-
-    map.on('moveend', handleMoveEnd);
+        handleVisibilityChange = () => {
+          if (document.visibilityState === 'visible' && mapRef.current) {
+            mapRef.current.resize();
+            mapRef.current.triggerRepaint();
+          }
+        };
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('Failed to load OpenFreeMap dark style:', err);
+        setMapError('Could not load map tiles. Check your connection and retry.');
+      });
 
     return () => {
+      cancelled = true;
       if (moveDebounceRef.current) {
         window.clearTimeout(moveDebounceRef.current);
         moveDebounceRef.current = null;
+      }
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+        resizeObserver = null;
+      }
+      if (handleVisibilityChange) {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (canvasEl && handleContextLost) {
+        canvasEl.removeEventListener('webglcontextlost', handleContextLost, false);
+      }
+      if (canvasEl && handleContextRestored) {
+        canvasEl.removeEventListener('webglcontextrestored', handleContextRestored, false);
       }
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
@@ -424,20 +625,24 @@ export default function ArtifactsView({
         userMarkerRef.current.remove();
         userMarkerRef.current = null;
       }
-      map.remove();
+      if (mapInstance) {
+        mapInstance.remove();
+      }
       mapRef.current = null;
       setMapReady(false);
     };
-  }, [fetchArtifactsForMap]);
+  }, [fetchArtifactsForMap, mapRetryKey]);
 
   // Ensure crisp canvas sizing immediately and after the slide-in animation settles
   useEffect(() => {
     if (isActive && mapRef.current) {
       const rafId = window.requestAnimationFrame(() => {
         mapRef.current?.resize();
+        mapRef.current?.triggerRepaint();
       });
       const timerId = window.setTimeout(() => {
         mapRef.current?.resize();
+        mapRef.current?.triggerRepaint();
       }, 280);
       return () => {
         window.cancelAnimationFrame(rafId);
@@ -702,8 +907,28 @@ export default function ArtifactsView({
         </div>
       </div>
 
+      {/* Recoverable notice if map style or WebGL worker fails to load */}
+      {mapError && (
+        <div className="absolute inset-x-6 top-1/2 -translate-y-1/2 z-20 flex justify-center">
+          <div className="max-w-xs rounded-2xl bg-zinc-950/92 border border-white/15 backdrop-blur-xl px-5 py-4 text-center shadow-2xl">
+            <p className="text-xs font-medium text-white/90">{mapError}</p>
+            <button
+              type="button"
+              onClick={() => {
+                cachedDarkStylePromise = null;
+                setMapError(null);
+                setMapRetryKey((n) => n + 1);
+              }}
+              className="mt-3 px-4 py-1.5 rounded-full bg-white text-black text-xs font-semibold active:scale-95 transition-transform"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Calm empty / setup notice if SQL migration hasn't been executed yet */}
-      {setupMissing && (
+      {setupMissing && !mapError && (
         <div className="absolute top-16 left-4 right-4 z-20 pointer-events-none flex justify-center">
           <div className="pointer-events-auto max-w-sm rounded-2xl bg-zinc-950/92 border border-white/15 backdrop-blur-xl px-4 py-3 text-center">
             <p className="text-xs font-medium text-white/90">Database setup required</p>
@@ -715,7 +940,7 @@ export default function ArtifactsView({
       )}
 
       {/* Subtle quiet empty hint when zoomed in with no results */}
-      {!loading && !setupMissing && mapReady && items.length === 0 && (
+      {!loading && !setupMissing && !mapError && mapReady && items.length === 0 && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2 z-10 pointer-events-none">
           <div className="px-3.5 py-1.5 rounded-full bg-black/70 border border-white/10 backdrop-blur-md text-[11px] text-white/45 whitespace-nowrap">
             No artifacts in this area
