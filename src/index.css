@@ -330,6 +330,7 @@
 
 .maplibregl-canvas {
   outline: none;
+  filter: brightness(0.9) contrast(1.18) saturate(0.25);
 }
 
 .maplibregl-ctrl-attrib {

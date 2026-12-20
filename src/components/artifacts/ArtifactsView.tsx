@@ -49,42 +49,7 @@ const FILTERS: { id: ArtifactFilter; label: string }[] = [
   { id: 'locked', label: 'Locked' },
 ];
 
-const TRUE_BLACK_MAP_STYLE: maplibregl.StyleSpecification = {
-  version: 8,
-  sources: {
-    'carto-dark': {
-      type: 'raster',
-      tiles: [
-        'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-        'https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-        'https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-        'https://d.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-      ],
-      tileSize: 256,
-      maxzoom: 19,
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
-    },
-  },
-  layers: [
-    {
-      id: 'background',
-      type: 'background',
-      paint: { 'background-color': '#000000' },
-    },
-    {
-      id: 'carto-dark-layer',
-      type: 'raster',
-      source: 'carto-dark',
-      paint: {
-        'raster-brightness-min': 0,
-        'raster-brightness-max': 0.86,
-        'raster-contrast': 0.24,
-        'raster-saturation': -1,
-        'raster-fade-duration': 180,
-      },
-    },
-  ],
-};
+const OPENFREEMAP_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
 
 function readCachedCoords(): { lat: number; lng: number } | null {
   try {
@@ -395,7 +360,7 @@ export default function ArtifactsView({
     const initialCoords = readCachedCoords();
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
-      style: TRUE_BLACK_MAP_STYLE,
+      style: OPENFREEMAP_DARK_STYLE_URL,
       center: initialCoords ? [initialCoords.lng, initialCoords.lat] : DEFAULT_CENTER,
       zoom: initialCoords ? DEFAULT_USER_ZOOM : DEFAULT_WORLD_ZOOM,
       minZoom: 1.5,
@@ -410,6 +375,16 @@ export default function ArtifactsView({
     mapRef.current = map;
 
     map.on('load', () => {
+      try {
+        const layers = map.getStyle()?.layers || [];
+        for (const layer of layers) {
+          if (layer.type === 'background') {
+            map.setPaintProperty(layer.id, 'background-color', '#000000');
+          } else if (layer.id === 'water' && layer.type === 'fill') {
+            map.setPaintProperty(layer.id, 'fill-color', '#08090b');
+          }
+        }
+      } catch {}
       setMapReady(true);
       fetchArtifactsForMap({ force: true });
     });
