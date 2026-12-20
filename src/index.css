@@ -323,48 +323,27 @@
   }
 }
 
-.leaflet-container {
+.maplibregl-map {
   position: absolute !important;
   inset: 0 !important;
   width: 100% !important;
   height: 100% !important;
-  background: #14161a !important;
+  background: #0c0f14;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  outline: none;
   z-index: 1;
   isolation: isolate;
 }
 
-.artifacts-tile-base {
-  filter: brightness(0.76) contrast(1.24);
+.maplibregl-canvas {
+  outline: none;
+  display: block;
 }
 
-.artifacts-tile-labels {
-  filter: brightness(1.12) contrast(1.08);
-  pointer-events: none;
-}
-
-.artifact-leaflet-icon {
-  background: transparent !important;
-  border: none !important;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.leaflet-control-attribution {
-  background: rgba(0, 0, 0, 0.55) !important;
-  color: rgba(255, 255, 255, 0.34) !important;
-  font-size: 9px !important;
-  border-radius: 6px !important;
-  padding: 1px 6px !important;
-  margin: 0 6px 6px 0 !important;
-  backdrop-filter: blur(6px);
-}
-
-.leaflet-control-attribution a {
-  color: rgba(255, 255, 255, 0.45) !important;
-  text-decoration: none;
+.maplibregl-ctrl-attrib,
+.maplibregl-ctrl-logo,
+.maplibregl-ctrl-bottom-left,
+.maplibregl-ctrl-bottom-right {
+  display: none !important;
 }
 
 @keyframes artifactUserPulse {
