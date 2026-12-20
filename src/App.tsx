@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, Suspense, lazy } from 'react';
 import { createPortal } from 'react-dom';
 import { supabase } from './lib/supabase';
 import BottomNav from './components/BottomNav';
@@ -8,7 +8,7 @@ import Feed from './components/Feed';
 import FeedInbox from './components/feed/FeedInbox';
 import ProfileView from './components/Profile';
 import Chat from './components/Chat';
-import ArtifactsView from './components/artifacts/ArtifactsView';
+const ArtifactsView = lazy(() => import('./components/artifacts/ArtifactsView'));
 import { Profile, Post } from './types';
 import { motion, AnimatePresence, useMotionValue, useTransform, animate } from 'motion/react';
 import AddToHomeScreenModal from './components/AddToHomeScreenModal';
@@ -723,11 +723,13 @@ export default function App() {
                   : 'pointer-events-none invisible'
               }`}
             >
-              <ArtifactsView
-                currentUserId={session.user.id}
-                isActive={activeTab === 'artifacts'}
-                onUserClick={handleUserClick}
-              />
+              <Suspense fallback={<div className="w-full h-full bg-[#0c0c0c]" />}>
+                <ArtifactsView
+                  currentUserId={session.user.id}
+                  isActive={activeTab === 'artifacts'}
+                  onUserClick={handleUserClick}
+                />
+              </Suspense>
             </motion.div>
           )}
         </div>

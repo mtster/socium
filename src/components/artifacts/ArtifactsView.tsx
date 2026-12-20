@@ -40,38 +40,14 @@ type MapTheme = 'dark' | 'satellite';
 const DEFAULT_CENTER: [number, number] = [0, 20];
 const DEFAULT_USER_ZOOM = 13.5;
 const DEFAULT_WORLD_ZOOM = 2.4;
-const BOUNDS_PAD_RATIO = 0.4;
-const MOVEEND_DEBOUNCE_MS = 220;
+const BOUNDS_PAD_RATIO = 0.6;
+const MOVEEND_DEBOUNCE_MS = 420;
 const LAST_COORDS_STORAGE_KEY = 'socium_artifacts_last_coords';
 const MAP_THEME_STORAGE_KEY = 'socium_artifacts_map_theme';
+const SATELLITE_LAYER_ID = 'socium-satellite-base';
+const SATELLITE_SOURCE_ID = 'socium-esri-satellite';
 
 const OPENFREEMAP_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
-
-const SATELLITE_STYLE: maplibregl.StyleSpecification = {
-  version: 8,
-  sources: {
-    'esri-satellite': {
-      type: 'raster',
-      tiles: [
-        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-      ],
-      tileSize: 256,
-      maxzoom: 19,
-    },
-  },
-  layers: [
-    {
-      id: 'satellite-base',
-      type: 'raster',
-      source: 'esri-satellite',
-      paint: {
-        'raster-brightness-max': 0.92,
-        'raster-contrast': 0.08,
-        'raster-saturation': -0.06,
-      },
-    },
-  ],
-};
 
 const FILTERS: { id: ArtifactFilter; label: string }[] = [
   { id: 'global', label: 'Global' },
@@ -80,124 +56,85 @@ const FILTERS: { id: ArtifactFilter; label: string }[] = [
   { id: 'locked', label: 'Locked' },
 ];
 
-let cachedDarkStylePromise: Promise<maplibregl.StyleSpecification> | null = null;
+let cachedBaseStylePromise: Promise<maplibregl.StyleSpecification> | null = null;
 
 /**
- * Restyles OpenFreeMap's dark vector JSON once before handing it to MapLibre so
- * continents, oceans, parks, building footprints, road tiers, borders, and SDF
- * labels look ultra-refined and unmistakably crisp on dark OLED screens.
+ * Loads the authentic OpenFreeMap dark vector style (exact rgb(12,12,12) base,
+ * rgb(27,27,29) water, rgb(32,32,32) parks, rgb(10,10,10) buildings, casing+core
+ * roads, and muted gray typography) and mounts the Esri satellite raster layer
+ * inside the same style with visibility toggled on demand. This avoids calling
+ * setStyle() on theme switches, eliminating redundant tile/sprite/glyph fetches.
  */
-function applySociumDarkPalette(rawStyle: maplibregl.StyleSpecification): maplibregl.StyleSpecification {
-  const layers = Array.isArray(rawStyle.layers) ? rawStyle.layers : [];
-  const nextLayers = layers.map((layer: any) => {
-    const paint = { ...(layer.paint || {}) };
-    const id: string = layer.id || '';
-
-    if (layer.type === 'background') {
-      paint['background-color'] = '#0d1016';
-    } else if (id === 'water' && layer.type === 'fill') {
-      paint['fill-color'] = '#172334';
-    } else if (id === 'waterway' && layer.type === 'line') {
-      paint['line-color'] = '#203147';
-    } else if (id === 'landcover_ice_shelf' && layer.type === 'fill') {
-      paint['fill-color'] = '#1a202a';
-    } else if (id === 'landcover_glacier' && layer.type === 'fill') {
-      paint['fill-color'] = '#202632';
-    } else if (id === 'landuse_residential' && layer.type === 'fill') {
-      paint['fill-color'] = '#131720';
-      paint['fill-opacity'] = 0.7;
-    } else if (id === 'landuse_park' && layer.type === 'fill') {
-      paint['fill-color'] = '#131f1a';
-    } else if (id === 'landcover_wood' && layer.type === 'fill') {
-      paint['fill-color'] = '#111b16';
-    } else if (id === 'building' && layer.type === 'fill') {
-      paint['fill-color'] = '#191e27';
-      paint['fill-outline-color'] = '#28303e';
-    } else if (id === 'aeroway-area' && layer.type === 'fill') {
-      paint['fill-color'] = '#151922';
-    } else if (id === 'aeroway-taxiway' && layer.type === 'line') {
-      paint['line-color'] = '#343c4a';
-    } else if (id === 'aeroway-runway-casing' && layer.type === 'line') {
-      paint['line-color'] = '#242b36';
-    } else if (id === 'aeroway-runway' && layer.type === 'line') {
-      paint['line-color'] = '#465063';
-    } else if (id === 'road_area_pier' && layer.type === 'fill') {
-      paint['fill-color'] = '#191e27';
-    } else if (id === 'road_pier' && layer.type === 'line') {
-      paint['line-color'] = '#343d4c';
-    } else if (id === 'highway_path' && layer.type === 'line') {
-      paint['line-color'] = '#2c3340';
-    } else if (id === 'highway_minor' && layer.type === 'line') {
-      paint['line-color'] = '#343c49';
-      paint['line-opacity'] = 0.96;
-    } else if (id === 'highway_major_casing' && layer.type === 'line') {
-      paint['line-color'] = '#202631';
-    } else if (id === 'highway_major_inner' && layer.type === 'line') {
-      paint['line-color'] = '#4b5566';
-    } else if (id === 'highway_major_subtle' && layer.type === 'line') {
-      paint['line-color'] = '#454f60';
-    } else if (id === 'highway_motorway_casing' && layer.type === 'line') {
-      paint['line-color'] = '#262d3a';
-    } else if (id === 'highway_motorway_inner' && layer.type === 'line') {
-      paint['line-color'] = '#626e82';
-    } else if (id === 'highway_motorway_subtle' && layer.type === 'line') {
-      paint['line-color'] = '#4d586b';
-    } else if (id.startsWith('railway') && !id.includes('dashline') && layer.type === 'line') {
-      paint['line-color'] = '#384152';
-    } else if (id === 'boundary_state' && layer.type === 'line') {
-      paint['line-color'] = '#495466';
-    } else if (id.startsWith('boundary_country') && layer.type === 'line') {
-      paint['line-color'] = '#606d82';
-    } else if (layer.type === 'symbol' && id.startsWith('place_country')) {
-      paint['text-color'] = '#e2e8f0';
-      paint['text-halo-color'] = 'rgba(10,13,18,0.92)';
-    } else if (layer.type === 'symbol' && id.startsWith('place_')) {
-      paint['text-color'] = '#cbd5e1';
-      paint['text-halo-color'] = 'rgba(10,13,18,0.92)';
-    } else if (layer.type === 'symbol' && id.startsWith('highway_name_')) {
-      paint['text-color'] = '#9ea9bc';
-      paint['text-halo-color'] = 'rgba(10,13,18,0.92)';
-    } else if (id === 'water_name' && layer.type === 'symbol') {
-      paint['text-color'] = '#7f9bc0';
-      paint['text-halo-color'] = 'rgba(10,13,18,0.85)';
-    }
-
-    return { ...layer, paint };
-  });
-
-  // Keep only sources referenced by active layers so unused raster fetches never stall load
-  const usedSources = new Set(nextLayers.map((l: any) => l.source).filter(Boolean));
-  const nextSources: Record<string, any> = {};
-  for (const [key, value] of Object.entries(rawStyle.sources || {})) {
-    if (usedSources.has(key)) nextSources[key] = value;
-  }
-
-  return {
-    ...rawStyle,
-    sources: nextSources,
-    layers: nextLayers as maplibregl.StyleSpecification['layers'],
-  };
-}
-
-function loadDarkMapStyle(): Promise<maplibregl.StyleSpecification> {
-  if (!cachedDarkStylePromise) {
+function loadUnifiedMapStyle(initialTheme: MapTheme): Promise<maplibregl.StyleSpecification> {
+  if (!cachedBaseStylePromise) {
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 12000);
-    cachedDarkStylePromise = fetch(OPENFREEMAP_DARK_STYLE_URL, { signal: controller.signal })
+    cachedBaseStylePromise = fetch(OPENFREEMAP_DARK_STYLE_URL, { signal: controller.signal })
       .then((res) => {
         if (!res.ok) throw new Error(`Map style request failed (${res.status})`);
         return res.json();
       })
-      .then((json) => applySociumDarkPalette(json as maplibregl.StyleSpecification))
+      .then((raw: maplibregl.StyleSpecification) => {
+        const layers = Array.isArray(raw.layers) ? [...raw.layers] : [];
+        const usedSources = new Set(layers.map((l: any) => l.source).filter(Boolean));
+        const sources: Record<string, any> = {};
+        for (const [key, value] of Object.entries(raw.sources || {})) {
+          if (usedSources.has(key)) sources[key] = value;
+        }
+
+        sources[SATELLITE_SOURCE_ID] = {
+          type: 'raster',
+          tiles: [
+            'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+          ],
+          tileSize: 256,
+          maxzoom: 19,
+        };
+
+        return {
+          ...raw,
+          sources,
+          layers: [
+            ...layers,
+            {
+              id: SATELLITE_LAYER_ID,
+              type: 'raster',
+              source: SATELLITE_SOURCE_ID,
+              layout: {
+                visibility: 'none',
+              },
+              paint: {
+                'raster-brightness-max': 0.92,
+                'raster-contrast': 0.08,
+                'raster-saturation': -0.06,
+              },
+            },
+          ] as maplibregl.StyleSpecification['layers'],
+        };
+      })
       .catch((err) => {
-        cachedDarkStylePromise = null;
+        cachedBaseStylePromise = null;
         throw err;
       })
       .finally(() => {
         window.clearTimeout(timeoutId);
       });
   }
-  return cachedDarkStylePromise;
+
+  return cachedBaseStylePromise.then((base) => ({
+    ...base,
+    layers: base.layers.map((layer) =>
+      layer.id === SATELLITE_LAYER_ID
+        ? {
+            ...layer,
+            layout: {
+              ...(layer as any).layout,
+              visibility: initialTheme === 'satellite' ? 'visible' : 'none',
+            },
+          }
+        : layer
+    ) as maplibregl.StyleSpecification['layers'],
+  }));
 }
 
 function readCachedCoords(): { lat: number; lng: number } | null {
@@ -272,6 +209,11 @@ function isBoundsContained(inner: GeoBounds, outer: GeoBounds): boolean {
   );
 }
 
+function makeRequestKey(bounds: GeoBounds, zoomBucket: number, filter: ArtifactFilter): string {
+  const r = (n: number) => n.toFixed(3);
+  return `${filter}|${zoomBucket}|${r(bounds.minLat)},${r(bounds.minLng)},${r(bounds.maxLat)},${r(bounds.maxLng)}`;
+}
+
 function createLockSvgElement(isUnlocked: boolean, size = 14): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
@@ -320,6 +262,8 @@ export default function ArtifactsView({
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const moveDebounceRef = useRef<number | null>(null);
   const requestIdRef = useRef(0);
+  const inFlightKeyRef = useRef<string | null>(null);
+  const hasInitialFetchedRef = useRef(false);
   const cachedFetchRef = useRef<CachedFetchState | null>(null);
   const infoPopoverRef = useRef<HTMLDivElement | null>(null);
 
@@ -349,7 +293,6 @@ export default function ArtifactsView({
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingArtifact, setEditingArtifact] = useState<ArtifactDetail | null>(null);
   const [mapReady, setMapReady] = useState(false);
-  const [styleRevision, setStyleRevision] = useState(0);
   const [mapError, setMapError] = useState<string | null>(null);
   const [mapRetryKey, setMapRetryKey] = useState(0);
 
@@ -365,7 +308,7 @@ export default function ArtifactsView({
     return () => document.removeEventListener('pointerdown', handleOutside);
   }, [showInfoPopover]);
 
-  // Fetch artifacts for padded bounding box with zero redundant calls
+  // Fetch artifacts for padded bounding box with in-flight & viewport deduplication
   const fetchArtifactsForMap = useCallback(
     async (options?: { force?: boolean; filterOverride?: ArtifactFilter }) => {
       const map = mapRef.current;
@@ -387,6 +330,14 @@ export default function ArtifactsView({
       }
 
       const padded = padBounds(viewport, BOUNDS_PAD_RATIO);
+      const reqKey = makeRequestKey(padded, zoomBucket, activeFilter);
+
+      // Prevent identical back-to-back / concurrent RPC calls during map settle
+      if (!options?.force && inFlightKeyRef.current === reqKey) {
+        return;
+      }
+
+      inFlightKeyRef.current = reqKey;
       const reqId = ++requestIdRef.current;
       setLoading(true);
 
@@ -427,6 +378,9 @@ export default function ArtifactsView({
           console.error('Artifacts fetch failed:', err);
         }
       } finally {
+        if (inFlightKeyRef.current === reqKey) {
+          inFlightKeyRef.current = null;
+        }
         if (reqId === requestIdRef.current) {
           setLoading(false);
         }
@@ -439,9 +393,14 @@ export default function ArtifactsView({
   const fetchArtifactsRef = useRef(fetchArtifactsForMap);
   fetchArtifactsRef.current = fetchArtifactsForMap;
 
-  // Acquire GPS coordinates smoothly
+  // Acquire GPS coordinates smoothly and optionally center with north-up reset
   const requestUserLocation = useCallback(
-    async (opts?: { flyTo?: boolean; zoom?: number; silent?: boolean }): Promise<{ lat: number; lng: number } | null> => {
+    async (opts?: {
+      flyTo?: boolean;
+      zoom?: number;
+      resetNorth?: boolean;
+      silent?: boolean;
+    }): Promise<{ lat: number; lng: number } | null> => {
       if (typeof navigator === 'undefined' || !navigator.geolocation) {
         if (!opts?.silent) toast.error('Location is not supported on this device.');
         setPermissionState('denied');
@@ -467,6 +426,7 @@ export default function ArtifactsView({
               mapRef.current.flyTo({
                 center: [coords.lng, coords.lat],
                 zoom: targetZoom,
+                ...(opts.resetNorth ? { bearing: 0, pitch: 0 } : {}),
                 duration: 650,
                 essential: true,
               });
@@ -497,6 +457,7 @@ export default function ArtifactsView({
   );
 
   // Immediately request native location permission whenever user opens Artifacts
+  // (flyTo triggers moveend once settled, avoiding duplicate back-to-back RPC calls)
   useEffect(() => {
     if (!isActive) {
       promptedOnVisitRef.current = false;
@@ -511,6 +472,11 @@ export default function ArtifactsView({
       return;
     }
 
+    const triggerInitialLocate = () => {
+      if (!mounted) return;
+      requestUserLocation({ flyTo: true, zoom: DEFAULT_USER_ZOOM, silent: true });
+    };
+
     if (navigator.permissions && typeof navigator.permissions.query === 'function') {
       navigator.permissions
         .query({ name: 'geolocation' as PermissionName })
@@ -521,20 +487,11 @@ export default function ArtifactsView({
             if (!mounted) return;
             setPermissionState(status.state);
           };
-          requestUserLocation({ flyTo: true, zoom: DEFAULT_USER_ZOOM, silent: true }).then((coords) => {
-            if (coords && mounted) fetchArtifactsRef.current({ force: true });
-          });
+          triggerInitialLocate();
         })
-        .catch(() => {
-          if (!mounted) return;
-          requestUserLocation({ flyTo: true, zoom: DEFAULT_USER_ZOOM, silent: true }).then((coords) => {
-            if (coords && mounted) fetchArtifactsRef.current({ force: true });
-          });
-        });
+        .catch(triggerInitialLocate);
     } else {
-      requestUserLocation({ flyTo: true, zoom: DEFAULT_USER_ZOOM, silent: true }).then((coords) => {
-        if (coords && mounted) fetchArtifactsRef.current({ force: true });
-      });
+      triggerInitialLocate();
     }
 
     return () => {
@@ -542,7 +499,7 @@ export default function ArtifactsView({
     };
   }, [isActive, requestUserLocation]);
 
-  // Initialize MapLibre GL JS v4.7.1 once with full gestures, sprite guard, self-healing listeners, and strict cleanup
+  // Initialize MapLibre GL JS v4.7.1 once with unified dark+satellite style, full gestures, sprite guard, and strict cleanup
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container || mapRef.current) return;
@@ -556,12 +513,10 @@ export default function ArtifactsView({
     let handleVisibilityChange: (() => void) | null = null;
     let handleViewportResize: (() => void) | null = null;
 
+    hasInitialFetchedRef.current = false;
     setMapError(null);
 
-    const stylePromise =
-      mapThemeRef.current === 'satellite' ? Promise.resolve(SATELLITE_STYLE) : loadDarkMapStyle();
-
-    stylePromise
+    loadUnifiedMapStyle(mapThemeRef.current)
       .then((initialStyle) => {
         if (cancelled || !mapContainerRef.current || mapRef.current) return;
 
@@ -606,13 +561,27 @@ export default function ArtifactsView({
         canvasEl.addEventListener('webglcontextlost', handleContextLost, false);
         canvasEl.addEventListener('webglcontextrestored', handleContextRestored, false);
 
+        const ensureSatelliteVisibility = () => {
+          if (!mapRef.current || !mapRef.current.isStyleLoaded()) return;
+          if (mapRef.current.getLayer(SATELLITE_LAYER_ID)) {
+            const desired = mapThemeRef.current === 'satellite' ? 'visible' : 'none';
+            const current = mapRef.current.getLayoutProperty(SATELLITE_LAYER_ID, 'visibility');
+            if (current !== desired) {
+              mapRef.current.setLayoutProperty(SATELLITE_LAYER_ID, 'visibility', desired);
+            }
+          }
+        };
+
         const syncOnStyleReady = () => {
           if (cancelled || !mapRef.current) return;
           if (!mapRef.current.isStyleLoaded()) return;
+          ensureSatelliteVisibility();
           mapRef.current.resize();
           setMapReady(true);
-          setStyleRevision((n) => n + 1);
-          fetchArtifactsRef.current({ force: true });
+          if (!hasInitialFetchedRef.current) {
+            hasInitialFetchedRef.current = true;
+            fetchArtifactsRef.current({ force: true });
+          }
         };
 
         // Dual load + style.load mounting + lightweight styledata/idle safety net
@@ -620,11 +589,13 @@ export default function ArtifactsView({
         map.on('style.load', syncOnStyleReady);
         map.on('styledata', () => {
           if (!cancelled && mapRef.current?.isStyleLoaded()) {
+            ensureSatelliteVisibility();
             setMapReady((prev) => (prev ? prev : true));
           }
         });
         map.on('idle', () => {
           if (!cancelled && mapRef.current?.isStyleLoaded()) {
+            ensureSatelliteVisibility();
             setMapReady((prev) => (prev ? prev : true));
           }
         });
@@ -714,8 +685,8 @@ export default function ArtifactsView({
     };
   }, [mapRetryKey]);
 
-  // Switch between Dark Vector and Satellite styles smoothly
-  const handleToggleTheme = async () => {
+  // Instant 0ms layer visibility toggle: zero setStyle wipe, zero re-fetching vector/sprite/glyph files
+  const handleToggleTheme = () => {
     const nextTheme: MapTheme = mapThemeRef.current === 'dark' ? 'satellite' : 'dark';
     setMapTheme(nextTheme);
     mapThemeRef.current = nextTheme;
@@ -724,15 +695,12 @@ export default function ArtifactsView({
     } catch {}
 
     const map = mapRef.current;
-    if (!map) return;
-
-    try {
-      const nextStyle = nextTheme === 'satellite' ? SATELLITE_STYLE : await loadDarkMapStyle();
-      if (mapRef.current && mapThemeRef.current === nextTheme) {
-        mapRef.current.setStyle(nextStyle, { diff: false });
-      }
-    } catch {
-      toast.error('Could not switch map style.');
+    if (map && map.getLayer(SATELLITE_LAYER_ID)) {
+      map.setLayoutProperty(
+        SATELLITE_LAYER_ID,
+        'visibility',
+        nextTheme === 'satellite' ? 'visible' : 'none'
+      );
     }
   };
 
@@ -762,32 +730,31 @@ export default function ArtifactsView({
     fetchArtifactsRef.current({ force: true, filterOverride: nextFilter });
   };
 
-  // Render pulsing current-user locator marker (re-attached safely after style switches)
+  // Render pulsing current-user locator marker
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady || !userCoords) return;
 
-    if (userMarkerRef.current) {
-      userMarkerRef.current.remove();
-      userMarkerRef.current = null;
+    if (!userMarkerRef.current) {
+      const el = document.createElement('div');
+      el.className = 'relative flex items-center justify-center w-6 h-6 pointer-events-none';
+
+      const halo = document.createElement('div');
+      halo.className = 'artifact-user-pulse absolute w-6 h-6 rounded-full bg-white/35';
+      el.appendChild(halo);
+
+      const dot = document.createElement('div');
+      dot.className =
+        'relative w-3 h-3 rounded-full bg-white border-2 border-black shadow-[0_0_10px_rgba(255,255,255,0.75)]';
+      el.appendChild(dot);
+
+      userMarkerRef.current = new maplibregl.Marker({ element: el, anchor: 'center' })
+        .setLngLat([userCoords.lng, userCoords.lat])
+        .addTo(map);
+    } else {
+      userMarkerRef.current.setLngLat([userCoords.lng, userCoords.lat]);
     }
-
-    const el = document.createElement('div');
-    el.className = 'relative flex items-center justify-center w-6 h-6 pointer-events-none';
-
-    const halo = document.createElement('div');
-    halo.className = 'artifact-user-pulse absolute w-6 h-6 rounded-full bg-white/35';
-    el.appendChild(halo);
-
-    const dot = document.createElement('div');
-    dot.className =
-      'relative w-3 h-3 rounded-full bg-white border-2 border-black shadow-[0_0_10px_rgba(255,255,255,0.75)]';
-    el.appendChild(dot);
-
-    userMarkerRef.current = new maplibregl.Marker({ element: el, anchor: 'center' })
-      .setLngLat([userCoords.lng, userCoords.lat])
-      .addTo(map);
-  }, [userCoords, mapReady, styleRevision]);
+  }, [userCoords, mapReady]);
 
   // Render cluster & artifact pin markers safely via DOM nodes
   useEffect(() => {
@@ -915,7 +882,7 @@ export default function ArtifactsView({
         markersRef.current.push(marker);
       }
     });
-  }, [items, mapReady, currentUserId, styleRevision]);
+  }, [items, mapReady, currentUserId]);
 
   const handleOpenCreate = async () => {
     setEditingArtifact(null);
@@ -928,14 +895,17 @@ export default function ArtifactsView({
     setShowCreateModal(true);
   };
 
+  // Recenter smoothly on user and reset map rotation/pitch back to North-up
   const handleRecenter = async () => {
-    const coords = await requestUserLocation({
-      flyTo: true,
-      zoom: Math.max(DEFAULT_USER_ZOOM, mapRef.current?.getZoom() || DEFAULT_USER_ZOOM),
-    });
-    if (coords) {
-      fetchArtifactsRef.current({ force: true });
+    const map = mapRef.current;
+    if (map && (Math.abs(map.getBearing()) > 0.5 || Math.abs(map.getPitch()) > 0.5)) {
+      map.easeTo({ bearing: 0, pitch: 0, duration: 280 });
     }
+    await requestUserLocation({
+      flyTo: true,
+      zoom: Math.max(DEFAULT_USER_ZOOM, map?.getZoom() || DEFAULT_USER_ZOOM),
+      resetNorth: true,
+    });
   };
 
   const handleSavedArtifact = ({ lat, lng, id }: { lat: number; lng: number; id?: string }) => {
@@ -944,6 +914,8 @@ export default function ArtifactsView({
       mapRef.current.flyTo({
         center: [lng, lat],
         zoom: Math.max(mapRef.current.getZoom(), 14.5),
+        bearing: 0,
+        pitch: 0,
         duration: 500,
       });
     }
@@ -961,7 +933,7 @@ export default function ArtifactsView({
   };
 
   return (
-    <div className="relative w-full h-full bg-[#0d1016] overflow-hidden">
+    <div className="relative w-full h-full bg-[#0c0c0c] overflow-hidden">
       {/* Hardware-Accelerated MapLibre GL v4.7.1 Vector / Satellite Canvas */}
       <div ref={mapContainerRef} className="absolute inset-0 w-full h-full" />
 
@@ -992,9 +964,9 @@ export default function ArtifactsView({
             type="button"
             onClick={() => setShowInfoPopover((prev) => !prev)}
             aria-label="Map attribution info"
-            className="w-8 h-8 rounded-full bg-black/75 border border-white/12 backdrop-blur-xl text-white/70 hover:text-white flex items-center justify-center shadow-[0_8px_24px_rgba(0,0,0,0.65)] active:scale-95 transition-transform"
+            className="w-8 h-8 rounded-full bg-black/75 border border-white/12 backdrop-blur-xl text-white/70 hover:text-white flex items-center justify-center p-0 leading-none shadow-[0_8px_24px_rgba(0,0,0,0.65)] active:scale-95 transition-transform"
           >
-            <Info size={15} />
+            <Info size={16} strokeWidth={1.9} className="block shrink-0" />
           </button>
 
           <AnimatePresence>
@@ -1004,7 +976,7 @@ export default function ArtifactsView({
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -6, scale: 0.96 }}
                 transition={{ duration: 0.16 }}
-                className="absolute top-10 left-0 w-56 rounded-2xl bg-black/88 border border-white/15 backdrop-blur-xl p-3 text-[11px] text-white/70 leading-relaxed shadow-[0_14px_38px_rgba(0,0,0,0.75)]"
+                className="absolute top-10 left-0 w-56 rounded-2xl bg-zinc-950/95 border border-white/15 backdrop-blur-xl p-3 text-[11px] text-white/70 leading-relaxed shadow-[0_14px_38px_rgba(0,0,0,0.75)]"
               >
                 <p className="font-semibold text-white/90 mb-1">Map Data</p>
                 {mapTheme === 'satellite' ? (
@@ -1072,13 +1044,13 @@ export default function ArtifactsView({
           type="button"
           onClick={handleToggleTheme}
           aria-label={mapTheme === 'dark' ? 'Switch to satellite view' : 'Switch to dark vector map'}
-          className={`pointer-events-auto shrink-0 w-8 h-8 rounded-full border backdrop-blur-xl flex items-center justify-center shadow-[0_8px_24px_rgba(0,0,0,0.65)] active:scale-95 transition-all ${
+          className={`pointer-events-auto shrink-0 w-8 h-8 rounded-full border backdrop-blur-xl flex items-center justify-center p-0 leading-none shadow-[0_8px_24px_rgba(0,0,0,0.65)] active:scale-95 transition-all ${
             mapTheme === 'satellite'
               ? 'bg-white text-black border-white'
               : 'bg-black/75 text-white/70 hover:text-white border-white/12'
           }`}
         >
-          <Layers size={15} />
+          <Layers size={16} strokeWidth={1.9} className="block shrink-0" />
         </button>
       </div>
 
@@ -1090,7 +1062,7 @@ export default function ArtifactsView({
             <button
               type="button"
               onClick={() => {
-                cachedDarkStylePromise = null;
+                cachedBaseStylePromise = null;
                 setMapError(null);
                 setMapRetryKey((n) => n + 1);
               }}
@@ -1129,19 +1101,19 @@ export default function ArtifactsView({
           type="button"
           onClick={handleRecenter}
           disabled={locating}
-          aria-label="Center on my location"
-          className="w-11 h-11 rounded-full bg-black/80 border border-white/15 backdrop-blur-xl text-white/85 flex items-center justify-center shadow-[0_8px_24px_rgba(0,0,0,0.65)] active:scale-95 transition-transform disabled:opacity-60"
+          aria-label="Center on my location and reset north"
+          className="w-11 h-11 rounded-full bg-black/80 border border-white/15 backdrop-blur-xl text-white/85 flex items-center justify-center p-0 leading-none shadow-[0_8px_24px_rgba(0,0,0,0.65)] active:scale-95 transition-transform disabled:opacity-60"
         >
-          <LocateFixed size={19} className={locating ? 'animate-pulse' : ''} />
+          <LocateFixed size={19} className={locating ? 'animate-pulse block shrink-0' : 'block shrink-0'} />
         </button>
 
         <button
           type="button"
           onClick={handleOpenCreate}
           aria-label="Add artifact"
-          className="w-13 h-13 rounded-full bg-white text-black flex items-center justify-center shadow-[0_10px_28px_rgba(0,0,0,0.75)] active:scale-95 transition-transform"
+          className="w-13 h-13 rounded-full bg-white text-black flex items-center justify-center p-0 leading-none shadow-[0_10px_28px_rgba(0,0,0,0.75)] active:scale-95 transition-transform"
         >
-          <Plus size={24} strokeWidth={2.4} />
+          <Plus size={24} strokeWidth={2.4} className="block shrink-0" />
         </button>
       </div>
 
