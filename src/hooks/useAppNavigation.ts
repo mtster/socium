@@ -16,7 +16,7 @@ const cleanRouteId = (val: any): string => {
 };
 
 interface ParsedLocationRoute {
-  tab: 'feed' | 'create' | 'chat' | 'profile';
+  tab: 'feed' | 'artifacts' | 'create' | 'chat' | 'profile';
   chatId: string;
   chatKindHint: 'group' | 'dm' | 'auto';
   profileUserId: string;
@@ -63,8 +63,8 @@ function parseLocationRoute(): ParsedLocationRoute {
     callId || activityId || groupChatId || genericChatId || senderId || queryTab
   );
 
-  // Path-based route parsing (/chat/:id, /chat, /profile, /user/:id, /create, /feed/inbox)
-  let pathTab: 'feed' | 'create' | 'chat' | 'profile' = 'feed';
+  // Path-based route parsing (/chat/:id, /chat, /artifacts, /profile, /user/:id, /create, /feed/inbox)
+  let pathTab: 'feed' | 'artifacts' | 'create' | 'chat' | 'profile' = 'feed';
   let pathChatId = '';
   let pathChatKind: 'group' | 'dm' | 'auto' = 'auto';
   let profileUserId = '';
@@ -81,6 +81,8 @@ function parseLocationRoute(): ParsedLocationRoute {
     else if (typeHint === 'dm') pathChatKind = 'dm';
   } else if (path === '/chat') {
     pathTab = 'chat';
+  } else if (path === '/artifacts') {
+    pathTab = 'artifacts';
   } else if (path === '/profile') {
     pathTab = 'profile';
   } else if (path === '/create') {
@@ -93,7 +95,7 @@ function parseLocationRoute(): ParsedLocationRoute {
   }
 
   let resolvedTab = pathTab;
-  if (queryTab === 'profile' || queryTab === 'chat' || queryTab === 'feed' || queryTab === 'create') {
+  if (queryTab === 'profile' || queryTab === 'chat' || queryTab === 'feed' || queryTab === 'artifacts' || queryTab === 'create') {
     resolvedTab = queryTab;
   }
 
@@ -138,6 +140,8 @@ function parseLocationRoute(): ParsedLocationRoute {
 
 function getPathForTab(tab: string): string {
   switch (tab) {
+    case 'artifacts':
+      return '/artifacts';
     case 'chat':
       return '/chat';
     case 'profile':
@@ -167,6 +171,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
   const zCounterRef = useRef(1);
   const [tabZIndices, setTabZIndices] = useState<Record<string, number>>({
     feed: initialTab === 'feed' ? 1 : 0,
+    artifacts: initialTab === 'artifacts' ? 1 : 0,
     chat: initialTab === 'chat' ? 1 : 0,
     profile: initialTab === 'profile' ? 1 : 0,
   });
@@ -198,7 +203,7 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     (window as any).currentActiveTab = tab;
     previousTabRef.current = activeTabRef.current;
     activeTabRef.current = tab;
-    if (tab === 'feed' || tab === 'chat' || tab === 'profile') {
+    if (tab === 'feed' || tab === 'artifacts' || tab === 'chat' || tab === 'profile') {
       const nextZ = ++zCounterRef.current;
       setTabZIndices(prev => ({ ...prev, [tab]: nextZ }));
     }

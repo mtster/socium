@@ -1,5 +1,5 @@
 import React from 'react';
-import { Home, User, PlusSquare, Search, MessageCircle } from 'lucide-react';
+import { Home, User, Compass, MessageCircle } from 'lucide-react';
 import { cn } from '@/src/lib/utils';
 import { Profile } from '@/src/types';
 import { motion, AnimatePresence } from 'motion/react';
@@ -24,7 +24,7 @@ const BottomNav = ({ activeTab, setActiveTab, unreadCount = 0, floatingAvatar, s
 
   const tabs = [
     { id: 'feed', icon: Home, label: 'Feed' },
-    { id: 'create', icon: PlusSquare, label: 'Post' },
+    { id: 'artifacts', icon: Compass, label: 'Artifacts' },
     { id: 'chat', icon: MessageCircle, label: 'Chat' },
     { id: 'profile', icon: User, label: 'Profile' },
   ];

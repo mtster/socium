@@ -323,6 +323,55 @@
   }
 }
 
+.maplibregl-map {
+  background: #000000;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+.maplibregl-canvas {
+  outline: none;
+}
+
+.maplibregl-ctrl-attrib {
+  background: rgba(0, 0, 0, 0.5) !important;
+  color: rgba(255, 255, 255, 0.28) !important;
+  font-size: 9px !important;
+  border-radius: 6px !important;
+  padding: 1px 5px !important;
+  margin: 0 6px 6px 0 !important;
+}
+
+.maplibregl-ctrl-attrib a {
+  color: rgba(255, 255, 255, 0.36) !important;
+}
+
+.maplibregl-ctrl-attrib-button {
+  display: none !important;
+}
+
+@keyframes artifactUserPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.38;
+  }
+  50% {
+    transform: scale(1.65);
+    opacity: 0.08;
+  }
+}
+
+.artifact-user-pulse {
+  animation: artifactUserPulse 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .artifact-user-pulse {
+    animation: none;
+    opacity: 0.25;
+  }
+}
+
+
 
 
 

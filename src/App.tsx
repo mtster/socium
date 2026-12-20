@@ -8,12 +8,13 @@ import Feed from './components/Feed';
 import FeedInbox from './components/feed/FeedInbox';
 import ProfileView from './components/Profile';
 import Chat from './components/Chat';
+import ArtifactsView from './components/artifacts/ArtifactsView';
 import { Profile, Post } from './types';
 import { motion, AnimatePresence, useMotionValue, useTransform, animate } from 'motion/react';
 import AddToHomeScreenModal from './components/AddToHomeScreenModal';
 import CompleteProfileModal from './components/CompleteProfileModal';
 import SharePostModal from './components/SharePostModal';
-import { Bell, ArrowLeft, Inbox } from 'lucide-react';
+import { Bell, ArrowLeft, Inbox, PlusSquare } from 'lucide-react';
 import { Toaster, toast } from 'react-hot-toast';
 import { useStore } from './store/useStore';
 import { CallsManager } from './components/chat/CallsManager';
@@ -113,6 +114,8 @@ export default function App() {
   const [headerTapCount, setHeaderTapCount] = useState(0);
   const [lastTapTime, setLastTapTime] = useState(0);
 
+  const [isCreatePostOpen, setIsCreatePostOpen] = useState(false);
+
   const handleHeaderClick = () => {
     const now = Date.now();
     if (now - lastTapTime < 1000) {
@@ -120,17 +123,13 @@ export default function App() {
       setHeaderTapCount(nextCount);
       if (nextCount >= 5) {
         setHeaderTapCount(0);
-        const currentActive = sessionStorage.getItem('eruda_active') === 'true';
-        if (currentActive) {
-          sessionStorage.removeItem('eruda_active');
-          toast.success('Eruda DevTools disabled! Reloading...', { icon: '🛠️' });
+        const currentlyActive = sessionStorage.getItem('eruda_active') === 'true';
+        window.dispatchEvent(new CustomEvent('toggleEruda'));
+        if (currentlyActive) {
+          toast.success('Eruda DevTools hidden', { icon: '🛠️' });
         } else {
-          sessionStorage.setItem('eruda_active', 'true');
-          toast.success('Eruda DevTools enabled! Reloading...', { icon: '🛠️' });
+          toast.success('Eruda DevTools enabled', { icon: '🛠️' });
         }
-        setTimeout(() => {
-          window.location.reload();
-        }, 1500);
       }
     } else {
       setHeaderTapCount(1);
@@ -197,7 +196,7 @@ export default function App() {
 
   const tabWeights: Record<string, number> = {
     feed: 0,
-    create: 1,
+    artifacts: 1,
     chat: 2,
     profile: 3,
   };
@@ -211,6 +210,10 @@ export default function App() {
   const feedX = useTransform(feedProgress, (v) => `${v}%`);
   const feedAnimControlsRef = useRef<ReturnType<typeof animate> | null>(null);
 
+  const artifactsProgress = useMotionValue(0);
+  const artifactsX = useTransform(artifactsProgress, (v) => `${v}%`);
+  const artifactsAnimControlsRef = useRef<ReturnType<typeof animate> | null>(null);
+
   const chatProgress = useMotionValue(0);
   const chatX = useTransform(chatProgress, (v) => `${v}%`);
   const chatAnimControlsRef = useRef<ReturnType<typeof animate> | null>(null);
@@ -219,6 +222,7 @@ export default function App() {
   const profileX = useTransform(profileProgress, (v) => `${v}%`);
   const profileAnimControlsRef = useRef<ReturnType<typeof animate> | null>(null);
 
+  const [hasMountedArtifacts, setHasMountedArtifacts] = useState(() => activeTab === 'artifacts');
   const [hasMountedChat, setHasMountedChat] = useState(() => activeTab === 'chat');
   const [hasMountedProfile, setHasMountedProfile] = useState(() => activeTab === 'profile');
   const [outgoingTab, setOutgoingTab] = useState<string | null>(null);
@@ -226,10 +230,12 @@ export default function App() {
   const lastRenderedMainTabRef = useRef<string>(activeTab);
 
   useEffect(() => {
+    if (activeTab === 'artifacts' && !hasMountedArtifacts) setHasMountedArtifacts(true);
     if (activeTab === 'chat' && !hasMountedChat) setHasMountedChat(true);
     if (activeTab === 'profile' && !hasMountedProfile) setHasMountedProfile(true);
-  }, [activeTab, hasMountedChat, hasMountedProfile]);
+  }, [activeTab, hasMountedArtifacts, hasMountedChat, hasMountedProfile]);
 
+  const shouldRenderArtifacts = hasMountedArtifacts || activeTab === 'artifacts';
   const shouldRenderChat = hasMountedChat || activeTab === 'chat';
   const shouldRenderProfile = hasMountedProfile || activeTab === 'profile';
 
@@ -244,9 +250,25 @@ export default function App() {
     }
 
     const getProgressForTab = (t: string) =>
-      t === 'feed' ? feedProgress : t === 'chat' ? chatProgress : t === 'profile' ? profileProgress : null;
+      t === 'feed'
+        ? feedProgress
+        : t === 'artifacts'
+        ? artifactsProgress
+        : t === 'chat'
+        ? chatProgress
+        : t === 'profile'
+        ? profileProgress
+        : null;
     const getAnimRefForTab = (t: string) =>
-      t === 'feed' ? feedAnimControlsRef : t === 'chat' ? chatAnimControlsRef : t === 'profile' ? profileAnimControlsRef : null;
+      t === 'feed'
+        ? feedAnimControlsRef
+        : t === 'artifacts'
+        ? artifactsAnimControlsRef
+        : t === 'chat'
+        ? chatAnimControlsRef
+        : t === 'profile'
+        ? profileAnimControlsRef
+        : null;
 
     if (activeTab === 'create') {
       setOutgoingTab(prev !== 'create' ? prev : null);
@@ -477,13 +499,27 @@ export default function App() {
       <AudioCallBanner />
       
       {/* Header */}
-      {(activeTab !== 'create' && !isImageViewerOpen && !isChatRoomOpen && !isHeaderHidden) && (
+      {(activeTab !== 'create' && !isCreatePostOpen && !isImageViewerOpen && !isChatRoomOpen && !isHeaderHidden) && (
         <header 
           onClick={handleHeaderClick}
           className="shrink-0 h-12 flex items-center justify-between px-4 glass border-b border-white/10 relative z-40 bg-black/90 [touch-action:none] cursor-pointer"
         >
           <h1 className="text-xl font-bold tracking-tighter uppercase italic select-none">Socium</h1>
           <div className="flex space-x-4">
+            {activeTab === 'feed' && !isFeedInboxOpen && (
+              <button
+                id="feed-create-post-header-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (handleClearVibeBubble) handleClearVibeBubble();
+                  setIsCreatePostOpen(true);
+                }}
+                aria-label="New post"
+                className="text-white hover:text-white/80 transition-colors relative flex items-center justify-center"
+              >
+                <PlusSquare size={24} />
+              </button>
+            )}
             {activeTab === 'feed' && !isFeedInboxOpen && (
               <button 
                 id="feed-inbox-header-btn"
@@ -672,21 +708,45 @@ export default function App() {
               />
             </motion.div>
           )}
+          {shouldRenderArtifacts && (
+            <motion.div
+              data-tab="artifacts"
+              style={{ x: artifactsX, zIndex: tabZIndices.artifacts }}
+              aria-hidden={activeTab !== 'artifacts'}
+              className={`absolute inset-0 bg-black overflow-hidden ${
+                activeTab === 'artifacts'
+                  ? 'pointer-events-auto visible'
+                  : outgoingTab === 'artifacts'
+                  ? 'pointer-events-none visible'
+                  : 'pointer-events-none invisible'
+              }`}
+            >
+              <ArtifactsView
+                currentUserId={session.user.id}
+                isActive={activeTab === 'artifacts'}
+                onUserClick={handleUserClick}
+              />
+            </motion.div>
+          )}
         </div>
 
         <AnimatePresence>
-           {activeTab === 'create' && (
+           {(activeTab === 'create' || isCreatePostOpen) && (
              <CreatePost 
                 key="create"
                 userId={session.user.id}
                 onSuccess={() => {
-                  setActiveTab('feed');
+                  setIsCreatePostOpen(false);
+                  if (activeTab === 'create') setActiveTab('feed');
                   fetchUserPosts(session.user.id, session.user.id, true);
                   useStore.getState().fetchFeedPosts(session.user.id, true).then(() => {
                     (window as any).lastFeedFetchTime = Date.now();
                   });
                 }}
-                onCancel={() => setActiveTab('feed')}
+                onCancel={() => {
+                  setIsCreatePostOpen(false);
+                  if (activeTab === 'create') setActiveTab('feed');
+                }}
              />
            )}
         </AnimatePresence>
@@ -793,12 +853,13 @@ export default function App() {
       )}
 
       {/* Navigation */}
-      {(activeTab !== 'create' && !isImageViewerOpen && !isChatRoomOpen) && (
+      {(activeTab !== 'create' && !isCreatePostOpen && !isImageViewerOpen && !isChatRoomOpen) && (
         <BottomNav 
            activeTab={activeTab} 
            setActiveTab={(tab) => {
              setViewingProfileId(null);
              setInitialActiveChat(null);
+             setIsCreatePostOpen(false);
              setActiveTab(tab);
            }} 
            unreadCount={totalUnread}

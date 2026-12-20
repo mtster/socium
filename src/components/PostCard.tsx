@@ -36,29 +36,7 @@ interface PostCardProps {
 
 
 
-let likesHasCreatedAt: boolean | null = null;
-
 async function fetchLikesPage(postId: string, from: number, to: number) {
-  const tryWithCreatedAt = likesHasCreatedAt !== false;
-
-  if (tryWithCreatedAt) {
-    const res = await supabase
-      .from('likes')
-      .select('user_id, created_at, profiles(id, full_name, username, avatar_url)')
-      .eq('post_id', postId)
-      .neq('user_id', '00000000-0000-0000-0000-000000000001')
-      .order('created_at', { ascending: false })
-      .range(from, to);
-
-    if (!res.error) {
-      likesHasCreatedAt = true;
-      return res;
-    }
-
-    // Fallback when likes table lacks created_at column
-    likesHasCreatedAt = false;
-  }
-
   return supabase
     .from('likes')
     .select('user_id, profiles(id, full_name, username, avatar_url)')

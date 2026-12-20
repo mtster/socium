@@ -22,13 +22,17 @@ function sanitizeSearchTerm(q: string): string {
   return q.trim().replace(/[,().%*]/g, '');
 }
 
+type VisibilityOptionMode = PostVisibilityMode | 'public';
+
 interface PostVisibilityModalProps {
   isOpen: boolean;
   onClose: () => void;
   userId: string;
-  initialMode: PostVisibilityMode;
+  initialMode: VisibilityOptionMode;
   initialAudience: string[];
-  onSave: (mode: PostVisibilityMode, audience: string[]) => void;
+  onSave: (mode: any, audience: string[]) => void;
+  allowPublic?: boolean;
+  itemLabel?: string;
 }
 
 export default function PostVisibilityModal({
@@ -38,11 +42,16 @@ export default function PostVisibilityModal({
   initialMode,
   initialAudience,
   onSave,
+  allowPublic = false,
+  itemLabel = 'post',
 }: PostVisibilityModalProps) {
-  // iPhone-style tab switcher: 'allow' (who can see) vs 'restrict' (who cannot see)
-  // Only one tab's settings can be applied
-  const [activeTab, setActiveTab] = useState<'allow' | 'restrict'>(
-    initialMode === 'except_list' ? 'restrict' : 'allow'
+  // iPhone-style tab switcher: optional 'public' + 'allow' (who can see) vs 'restrict' (who cannot see)
+  const [activeTab, setActiveTab] = useState<'public' | 'allow' | 'restrict'>(
+    allowPublic && initialMode === 'public'
+      ? 'public'
+      : initialMode === 'except_list'
+      ? 'restrict'
+      : 'allow'
   );
 
   const [allowedIds, setAllowedIds] = useState<string[]>(
@@ -65,7 +74,13 @@ export default function PostVisibilityModal({
   useEffect(() => {
     if (isOpen) {
       const mode = initialMode || 'all_connections';
-      setActiveTab(mode === 'except_list' ? 'restrict' : 'allow');
+      setActiveTab(
+        allowPublic && mode === 'public'
+          ? 'public'
+          : mode === 'except_list'
+          ? 'restrict'
+          : 'allow'
+      );
       setAllowedIds(mode === 'allowed_list' ? initialAudience : []);
       setRestrictedIds(mode === 'except_list' ? initialAudience : []);
       setSearchQuery('');
@@ -233,7 +248,9 @@ export default function PostVisibilityModal({
   };
 
   const handleDone = () => {
-    if (activeTab === 'allow') {
+    if (allowPublic && activeTab === 'public') {
+      onSave('public', []);
+    } else if (activeTab === 'allow') {
       if (allowedIds.length === 0) {
         onSave('all_connections', []);
       } else {
@@ -302,6 +319,19 @@ export default function PostVisibilityModal({
           {/* iPhone-Style Tab Switcher */}
           <div className="px-4 pt-3 pb-2 shrink-0">
             <div className="p-1 bg-white/[0.08] rounded-2xl flex items-center border border-white/5 relative">
+              {allowPublic && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('public')}
+                  className={`flex-1 py-2 px-3 text-xs font-bold rounded-xl transition-all duration-200 text-center ${
+                    activeTab === 'public'
+                      ? 'bg-white text-black shadow-md'
+                      : 'text-white/60 hover:text-white'
+                  }`}
+                >
+                  Public
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setActiveTab('allow')}
@@ -336,12 +366,26 @@ export default function PostVisibilityModal({
               </button>
             </div>
             <p className="text-[11px] text-white/40 px-1 mt-2 font-medium">
-              {activeTab === 'allow'
-                ? 'Only selected connections will be able to view this post.'
-                : 'All connections except the selected ones will be able to view this post.'}
+              {activeTab === 'public'
+                ? `Anyone on Socium will be able to discover and view this ${itemLabel}.`
+                : activeTab === 'allow'
+                ? `Only selected connections will be able to view this ${itemLabel}.`
+                : `All connections except the selected ones will be able to view this ${itemLabel}.`}
             </p>
           </div>
 
+          {activeTab === 'public' ? (
+            <div className="flex-1 flex flex-col items-center justify-center px-8 text-center">
+              <div className="w-14 h-14 rounded-full bg-white/[0.06] border border-white/10 flex items-center justify-center mb-4">
+                <div className="w-3 h-3 rounded-full bg-white" />
+              </div>
+              <p className="text-sm font-semibold text-white/90">Public on Socium</p>
+              <p className="text-xs text-white/45 mt-1.5 max-w-[260px] leading-relaxed">
+                Everyone exploring this area can see this {itemLabel} on the map. Tap Done to apply.
+              </p>
+            </div>
+          ) : (
+            <>
           {/* Search Bar (Uniform with Chat search bar) */}
           <div className="p-4 border-b border-white/10 shrink-0">
             <div className="relative">
@@ -449,6 +493,8 @@ export default function PostVisibilityModal({
               </div>
             )}
           </div>
+            </>
+          )}
         </motion.div>
       )}
     </AnimatePresence>
