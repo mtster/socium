@@ -1,8 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import * as maplibregl from 'maplibre-gl';
-// @ts-ignore - Vite worker URL query for MapLibre GL v6 ESM worker
-import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
-import 'maplibre-gl/dist/maplibre-gl.css';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { motion, AnimatePresence } from 'motion/react';
 import { Plus, LocateFixed } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -37,12 +35,18 @@ interface CachedFetchState {
   filter: ArtifactFilter;
 }
 
-const DEFAULT_CENTER: [number, number] = [0, 20];
+// Leaflet uses [lat, lng] order
+const DEFAULT_CENTER: [number, number] = [20, 0];
 const DEFAULT_USER_ZOOM = 13;
-const DEFAULT_WORLD_ZOOM = 2.4;
+const DEFAULT_WORLD_ZOOM = 2.5;
 const BOUNDS_PAD_RATIO = 0.4;
 const MOVEEND_DEBOUNCE_MS = 220;
 const LAST_COORDS_STORAGE_KEY = 'socium_artifacts_last_coords';
+
+const ESRI_DARK_BASE_URL =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}';
+const ESRI_DARK_LABELS_URL =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}';
 
 const FILTERS: { id: ArtifactFilter; label: string }[] = [
   { id: 'global', label: 'Global' },
@@ -50,139 +54,6 @@ const FILTERS: { id: ArtifactFilter; label: string }[] = [
   { id: 'mine', label: 'Mine' },
   { id: 'locked', label: 'Locked' },
 ];
-
-const OPENFREEMAP_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
-
-// Ensure MapLibre GL v6 ESM worker URL is registered before any Map instance initializes
-function ensureMapLibreWorkerUrl() {
-  if (typeof window !== 'undefined' && typeof maplibregl.setWorkerUrl === 'function') {
-    if (!maplibregl.getWorkerUrl?.()) {
-      maplibregl.setWorkerUrl(maplibreWorkerUrl);
-    }
-  }
-}
-
-ensureMapLibreWorkerUrl();
-
-let cachedDarkStylePromise: Promise<maplibregl.StyleSpecification> | null = null;
-
-/**
- * Restyles OpenFreeMap's dark vector JSON before handing it to MapLibre so
- * land, water, parks, buildings, roads, borders, and labels are unmistakably
- * legible on OLED mobile displays without any runtime styledata loop.
- */
-function applySociumDarkPalette(rawStyle: maplibregl.StyleSpecification): maplibregl.StyleSpecification {
-  const layers = Array.isArray(rawStyle.layers) ? rawStyle.layers : [];
-  const nextLayers = layers.map((layer: any) => {
-    const paint = { ...(layer.paint || {}) };
-    const id: string = layer.id || '';
-
-    if (layer.type === 'background') {
-      paint['background-color'] = '#12151b';
-    } else if (id === 'water' && layer.type === 'fill') {
-      paint['fill-color'] = '#1d2b3c';
-    } else if (id === 'waterway' && layer.type === 'line') {
-      paint['line-color'] = '#26384d';
-    } else if (id === 'landcover_ice_shelf' && layer.type === 'fill') {
-      paint['fill-color'] = '#1d222b';
-    } else if (id === 'landcover_glacier' && layer.type === 'fill') {
-      paint['fill-color'] = '#232934';
-    } else if (id === 'landuse_residential' && layer.type === 'fill') {
-      paint['fill-color'] = '#181c24';
-      paint['fill-opacity'] = 0.65;
-    } else if (id === 'landuse_park' && layer.type === 'fill') {
-      paint['fill-color'] = '#18241e';
-    } else if (id === 'landcover_wood' && layer.type === 'fill') {
-      paint['fill-color'] = '#15201b';
-    } else if (id === 'building' && layer.type === 'fill') {
-      paint['fill-color'] = '#1e222b';
-      paint['fill-outline-color'] = '#2f3644';
-    } else if (id === 'aeroway-area' && layer.type === 'fill') {
-      paint['fill-color'] = '#1a1e26';
-    } else if (id === 'aeroway-taxiway' && layer.type === 'line') {
-      paint['line-color'] = '#39414f';
-    } else if (id === 'aeroway-runway-casing' && layer.type === 'line') {
-      paint['line-color'] = '#2a303b';
-    } else if (id === 'aeroway-runway' && layer.type === 'line') {
-      paint['line-color'] = '#495263';
-    } else if (id === 'road_area_pier' && layer.type === 'fill') {
-      paint['fill-color'] = '#1e222b';
-    } else if (id === 'road_pier' && layer.type === 'line') {
-      paint['line-color'] = '#38404d';
-    } else if (id === 'highway_path' && layer.type === 'line') {
-      paint['line-color'] = '#343b47';
-    } else if (id === 'highway_minor' && layer.type === 'line') {
-      paint['line-color'] = '#3a414d';
-      paint['line-opacity'] = 0.95;
-    } else if (id === 'highway_major_casing' && layer.type === 'line') {
-      paint['line-color'] = '#262b35';
-    } else if (id === 'highway_major_inner' && layer.type === 'line') {
-      paint['line-color'] = '#525b6a';
-    } else if (id === 'highway_major_subtle' && layer.type === 'line') {
-      paint['line-color'] = '#4c5666';
-    } else if (id === 'highway_motorway_casing' && layer.type === 'line') {
-      paint['line-color'] = '#2c3340';
-    } else if (id === 'highway_motorway_inner' && layer.type === 'line') {
-      paint['line-color'] = '#697487';
-    } else if (id === 'highway_motorway_subtle' && layer.type === 'line') {
-      paint['line-color'] = '#545f70';
-    } else if (id.startsWith('railway') && !id.includes('dashline') && layer.type === 'line') {
-      paint['line-color'] = '#404857';
-    } else if (id === 'boundary_state' && layer.type === 'line') {
-      paint['line-color'] = '#525d6e';
-    } else if (id.startsWith('boundary_country') && layer.type === 'line') {
-      paint['line-color'] = '#667387';
-    } else if (layer.type === 'symbol' && id.startsWith('place_country')) {
-      paint['text-color'] = '#e2e8f0';
-      paint['text-halo-color'] = 'rgba(12,15,20,0.92)';
-    } else if (layer.type === 'symbol' && id.startsWith('place_')) {
-      paint['text-color'] = '#cbd5e1';
-      paint['text-halo-color'] = 'rgba(12,15,20,0.92)';
-    } else if (layer.type === 'symbol' && id.startsWith('highway_name_')) {
-      paint['text-color'] = '#a6b1c2';
-      paint['text-halo-color'] = 'rgba(12,15,20,0.92)';
-    } else if (id === 'water_name' && layer.type === 'symbol') {
-      paint['text-color'] = '#8da7c7';
-      paint['text-halo-color'] = 'rgba(12,15,20,0.85)';
-    }
-
-    return { ...layer, paint };
-  });
-
-  // Remove unused raster shaded source if no layer references it
-  const usedSources = new Set(nextLayers.map((l: any) => l.source).filter(Boolean));
-  const nextSources: Record<string, any> = {};
-  for (const [key, value] of Object.entries(rawStyle.sources || {})) {
-    if (usedSources.has(key)) nextSources[key] = value;
-  }
-
-  return {
-    ...rawStyle,
-    sources: nextSources,
-    layers: nextLayers as maplibregl.StyleSpecification['layers'],
-  };
-}
-
-function loadDarkMapStyle(): Promise<maplibregl.StyleSpecification> {
-  if (!cachedDarkStylePromise) {
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 12000);
-    cachedDarkStylePromise = fetch(OPENFREEMAP_DARK_STYLE_URL, { signal: controller.signal })
-      .then((res) => {
-        if (!res.ok) throw new Error(`Map style request failed (${res.status})`);
-        return res.json();
-      })
-      .then((json) => applySociumDarkPalette(json as maplibregl.StyleSpecification))
-      .catch((err) => {
-        cachedDarkStylePromise = null;
-        throw err;
-      })
-      .finally(() => {
-        window.clearTimeout(timeoutId);
-      });
-  }
-  return cachedDarkStylePromise;
-}
 
 function readCachedCoords(): { lat: number; lng: number } | null {
   try {
@@ -209,7 +80,7 @@ function saveCachedCoords(coords: { lat: number; lng: number }) {
   } catch {}
 }
 
-function getViewportBounds(map: maplibregl.Map): GeoBounds {
+function getViewportBounds(map: L.Map): GeoBounds {
   const b = map.getBounds();
   return {
     minLat: Math.max(-85, b.getSouth()),
@@ -286,9 +157,9 @@ export default function ArtifactsView({
   onUserClick,
 }: ArtifactsViewProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<maplibregl.Map | null>(null);
-  const markersRef = useRef<maplibregl.Marker[]>([]);
-  const userMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const markersRef = useRef<L.Marker[]>([]);
+  const userMarkerRef = useRef<L.Marker | null>(null);
   const moveDebounceRef = useRef<number | null>(null);
   const requestIdRef = useRef(0);
   const cachedFetchRef = useRef<CachedFetchState | null>(null);
@@ -313,8 +184,6 @@ export default function ArtifactsView({
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingArtifact, setEditingArtifact] = useState<ArtifactDetail | null>(null);
   const [mapReady, setMapReady] = useState(false);
-  const [mapError, setMapError] = useState<string | null>(null);
-  const [mapRetryKey, setMapRetryKey] = useState(0);
 
   // Fetch artifacts for padded bounding box with zero redundant calls
   const fetchArtifactsForMap = useCallback(
@@ -411,11 +280,8 @@ export default function ArtifactsView({
 
             if (opts?.flyTo && mapRef.current) {
               const targetZoom = opts.zoom ?? DEFAULT_USER_ZOOM;
-              mapRef.current.flyTo({
-                center: [coords.lng, coords.lat],
-                zoom: targetZoom,
-                duration: 650,
-                essential: true,
+              mapRef.current.flyTo([coords.lat, coords.lng], targetZoom, {
+                duration: 0.65,
               });
             }
             resolve(coords);
@@ -489,160 +355,115 @@ export default function ArtifactsView({
     };
   }, [isActive, requestUserLocation, fetchArtifactsForMap]);
 
-  // Initialize MapLibre once with pre-restyled high-contrast dark vector style
+  // Initialize Leaflet once (pure HTML image tiles: zero WebGL, zero Web Workers, 100% iOS/Safari reliable)
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container || mapRef.current) return;
 
-    let cancelled = false;
-    let mapInstance: maplibregl.Map | null = null;
-    let resizeObserver: ResizeObserver | null = null;
-    let handleContextLost: ((e: Event) => void) | null = null;
-    let handleContextRestored: (() => void) | null = null;
-    let handleVisibilityChange: (() => void) | null = null;
-    let canvasEl: HTMLCanvasElement | null = null;
+    const initialCoords = userCoordsRef.current || readCachedCoords();
+    const map = L.map(container, {
+      center: initialCoords ? [initialCoords.lat, initialCoords.lng] : DEFAULT_CENTER,
+      zoom: initialCoords ? DEFAULT_USER_ZOOM : DEFAULT_WORLD_ZOOM,
+      minZoom: 2,
+      maxZoom: 19,
+      zoomSnap: 0.25,
+      zoomDelta: 0.5,
+      zoomControl: false,
+      attributionControl: true,
+      worldCopyJump: true,
+      maxBoundsViscosity: 0.7,
+    });
 
-    setMapError(null);
-    ensureMapLibreWorkerUrl();
+    map.attributionControl.setPrefix(false);
 
-    loadDarkMapStyle()
-      .then((styledSpec) => {
-        if (cancelled || !mapContainerRef.current || mapRef.current) return;
+    // Base dark canvas tile layer
+    L.tileLayer(ESRI_DARK_BASE_URL, {
+      attribution:
+        '<a href="https://www.esri.com" target="_blank" rel="noreferrer">Esri</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OSM</a>',
+      maxNativeZoom: 16,
+      maxZoom: 19,
+      keepBuffer: 4,
+      updateWhenZooming: false,
+      updateWhenIdle: true,
+      className: 'artifacts-tile-base',
+    }).addTo(map);
 
-        ensureMapLibreWorkerUrl();
-        const initialCoords = userCoordsRef.current || readCachedCoords();
-        const map = new maplibregl.Map({
-          container: mapContainerRef.current,
-          style: styledSpec,
-          center: initialCoords ? [initialCoords.lng, initialCoords.lat] : DEFAULT_CENTER,
-          zoom: initialCoords ? DEFAULT_USER_ZOOM : DEFAULT_WORLD_ZOOM,
-          minZoom: 1.5,
-          maxZoom: 19,
-          pitchWithRotate: false,
-          dragRotate: false,
-          touchPitch: false,
-          attributionControl: { compact: false },
-        });
+    // Labels overlay pane above base map, below artifact markers
+    const labelsPane = map.createPane('labelsPane');
+    labelsPane.style.zIndex = '350';
+    labelsPane.style.pointerEvents = 'none';
 
-        map.touchZoomRotate.disableRotation();
-        mapInstance = map;
-        mapRef.current = map;
+    L.tileLayer(ESRI_DARK_LABELS_URL, {
+      maxNativeZoom: 16,
+      maxZoom: 19,
+      keepBuffer: 4,
+      updateWhenZooming: false,
+      updateWhenIdle: true,
+      pane: 'labelsPane',
+      className: 'artifacts-tile-labels',
+    }).addTo(map);
 
-        canvasEl = map.getCanvas();
-        handleContextLost = (e: Event) => {
-          e.preventDefault();
-          console.warn('MapLibre WebGL context lost');
-        };
-        handleContextRestored = () => {
-          if (mapRef.current) {
-            mapRef.current.resize();
-            mapRef.current.triggerRepaint();
-          }
-        };
-        canvasEl.addEventListener('webglcontextlost', handleContextLost, false);
-        canvasEl.addEventListener('webglcontextrestored', handleContextRestored, false);
+    mapRef.current = map;
 
-        const markReadyAndFetch = () => {
-          if (cancelled || !mapRef.current) return;
-          mapRef.current.resize();
-          mapRef.current.triggerRepaint();
-          setMapReady(true);
-          fetchArtifactsForMap({ force: true });
-        };
+    const handleMoveEnd = () => {
+      if (moveDebounceRef.current) {
+        window.clearTimeout(moveDebounceRef.current);
+      }
+      moveDebounceRef.current = window.setTimeout(() => {
+        fetchArtifactsForMap();
+      }, MOVEEND_DEBOUNCE_MS);
+    };
 
-        map.once('style.load', markReadyAndFetch);
-        map.on('load', () => {
-          markReadyAndFetch();
-        });
+    map.on('moveend zoomend', handleMoveEnd);
 
-        map.on('error', (e) => {
-          const msg = e?.error?.message || String(e?.error || '');
-          // Ignore non-fatal missing sprite dots (e.g., circle-11) or individual tile aborts
-          if (msg && !msg.includes('circle-11') && !msg.includes('AbortError')) {
-            console.error('MapLibre error:', e?.error || e);
-          }
-          if (/worker failed|webgl|failed to initialize/i.test(msg)) {
-            setMapError('Unable to load the map engine. Tap to retry.');
-          }
-        });
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            map.invalidateSize({ animate: false });
+          })
+        : null;
+    resizeObserver?.observe(container);
 
-        const handleMoveEnd = () => {
-          if (moveDebounceRef.current) {
-            window.clearTimeout(moveDebounceRef.current);
-          }
-          moveDebounceRef.current = window.setTimeout(() => {
-            fetchArtifactsForMap();
-          }, MOVEEND_DEBOUNCE_MS);
-        };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        map.invalidateSize({ animate: false });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
-        map.on('moveend', handleMoveEnd);
-
-        if (typeof ResizeObserver !== 'undefined' && mapContainerRef.current) {
-          resizeObserver = new ResizeObserver(() => {
-            if (mapRef.current) {
-              mapRef.current.resize();
-            }
-          });
-          resizeObserver.observe(mapContainerRef.current);
-        }
-
-        handleVisibilityChange = () => {
-          if (document.visibilityState === 'visible' && mapRef.current) {
-            mapRef.current.resize();
-            mapRef.current.triggerRepaint();
-          }
-        };
-        document.addEventListener('visibilitychange', handleVisibilityChange);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        console.error('Failed to load OpenFreeMap dark style:', err);
-        setMapError('Could not load map tiles. Check your connection and retry.');
-      });
+    map.whenReady(() => {
+      map.invalidateSize({ animate: false });
+      setMapReady(true);
+      fetchArtifactsForMap({ force: true });
+    });
 
     return () => {
-      cancelled = true;
       if (moveDebounceRef.current) {
         window.clearTimeout(moveDebounceRef.current);
         moveDebounceRef.current = null;
       }
-      if (resizeObserver) {
-        resizeObserver.disconnect();
-        resizeObserver = null;
-      }
-      if (handleVisibilityChange) {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
-      }
-      if (canvasEl && handleContextLost) {
-        canvasEl.removeEventListener('webglcontextlost', handleContextLost, false);
-      }
-      if (canvasEl && handleContextRestored) {
-        canvasEl.removeEventListener('webglcontextrestored', handleContextRestored, false);
-      }
+      resizeObserver?.disconnect();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
       if (userMarkerRef.current) {
         userMarkerRef.current.remove();
         userMarkerRef.current = null;
       }
-      if (mapInstance) {
-        mapInstance.remove();
-      }
+      map.remove();
       mapRef.current = null;
       setMapReady(false);
     };
-  }, [fetchArtifactsForMap, mapRetryKey]);
+  }, [fetchArtifactsForMap]);
 
-  // Ensure crisp canvas sizing immediately and after the slide-in animation settles
+  // Ensure crisp tile layout immediately and after the slide-in animation settles
   useEffect(() => {
     if (isActive && mapRef.current) {
       const rafId = window.requestAnimationFrame(() => {
-        mapRef.current?.resize();
-        mapRef.current?.triggerRepaint();
+        mapRef.current?.invalidateSize({ animate: false });
       });
       const timerId = window.setTimeout(() => {
-        mapRef.current?.resize();
-        mapRef.current?.triggerRepaint();
+        mapRef.current?.invalidateSize({ animate: false });
       }, 280);
       return () => {
         window.cancelAnimationFrame(rafId);
@@ -665,22 +486,38 @@ export default function ArtifactsView({
     if (!map || !mapReady || !userCoords) return;
 
     if (!userMarkerRef.current) {
-      const el = document.createElement('div');
-      el.className = 'relative flex items-center justify-center w-6 h-6 pointer-events-none';
+      const marker = L.marker([userCoords.lat, userCoords.lng], {
+        icon: L.divIcon({
+          className: 'artifact-leaflet-icon',
+          html: '',
+          iconSize: [24, 24],
+          iconAnchor: [12, 12],
+        }),
+        interactive: false,
+        keyboard: false,
+        zIndexOffset: 500,
+      }).addTo(map);
 
-      const halo = document.createElement('div');
-      halo.className = 'artifact-user-pulse absolute w-6 h-6 rounded-full bg-white/35';
-      el.appendChild(halo);
+      const el = marker.getElement();
+      if (el) {
+        const wrap = document.createElement('div');
+        wrap.className = 'relative flex items-center justify-center w-6 h-6 pointer-events-none';
 
-      const dot = document.createElement('div');
-      dot.className = 'relative w-3 h-3 rounded-full bg-white border-2 border-black shadow-[0_0_10px_rgba(255,255,255,0.65)]';
-      el.appendChild(dot);
+        const halo = document.createElement('div');
+        halo.className = 'artifact-user-pulse absolute w-6 h-6 rounded-full bg-white/35';
+        wrap.appendChild(halo);
 
-      userMarkerRef.current = new maplibregl.Marker({ element: el, anchor: 'center' })
-        .setLngLat([userCoords.lng, userCoords.lat])
-        .addTo(map);
+        const dot = document.createElement('div');
+        dot.className =
+          'relative w-3 h-3 rounded-full bg-white border-2 border-black shadow-[0_0_10px_rgba(255,255,255,0.65)]';
+        wrap.appendChild(dot);
+
+        el.appendChild(wrap);
+      }
+
+      userMarkerRef.current = marker;
     } else {
-      userMarkerRef.current.setLngLat([userCoords.lng, userCoords.lat]);
+      userMarkerRef.current.setLatLng([userCoords.lat, userCoords.lng]);
     }
   }, [userCoords, mapReady]);
 
@@ -719,6 +556,7 @@ export default function ArtifactsView({
 
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
+          L.DomEvent.stopPropagation(e);
           const currentZoom = map.getZoom();
           if (
             Math.abs(cluster.max_lat - cluster.min_lat) > 0.0004 ||
@@ -726,27 +564,34 @@ export default function ArtifactsView({
           ) {
             map.fitBounds(
               [
-                [cluster.min_lng, cluster.min_lat],
-                [cluster.max_lng, cluster.max_lat],
+                [cluster.min_lat, cluster.min_lng],
+                [cluster.max_lat, cluster.max_lng],
               ],
               {
-                padding: 84,
+                padding: [84, 84],
                 maxZoom: Math.min(18, Math.max(currentZoom + 2, 17)),
-                duration: 450,
+                animate: true,
+                duration: 0.45,
               }
             );
           } else {
-            map.easeTo({
-              center: [cluster.lng, cluster.lat],
-              zoom: Math.min(18, currentZoom + 2.2),
-              duration: 450,
+            map.flyTo([cluster.lat, cluster.lng], Math.min(18, currentZoom + 2.2), {
+              duration: 0.45,
             });
           }
         });
 
-        const marker = new maplibregl.Marker({ element: btn, anchor: 'center' })
-          .setLngLat([cluster.lng, cluster.lat])
-          .addTo(map);
+        const marker = L.marker([cluster.lat, cluster.lng], {
+          icon: L.divIcon({
+            className: 'artifact-leaflet-icon',
+            html: '',
+            iconSize: [size, size],
+            iconAnchor: [size / 2, size / 2],
+          }),
+          keyboard: false,
+          zIndexOffset: 200,
+        }).addTo(map);
+        marker.getElement()?.appendChild(btn);
         markersRef.current.push(marker);
       } else {
         const pin = item as ArtifactPinItem;
@@ -758,6 +603,8 @@ export default function ArtifactsView({
           'aria-label',
           pin.is_geo_locked && !pin.is_unlocked ? 'Locked artifact' : `Artifact by ${authorName}`
         );
+
+        let rootEl: HTMLElement = btn;
 
         if (pin.is_geo_locked && !pin.is_unlocked) {
           btn.className =
@@ -784,7 +631,7 @@ export default function ArtifactsView({
 
           if (pin.is_geo_locked && pin.is_unlocked) {
             const wrap = document.createElement('div');
-            wrap.className = 'relative flex items-center justify-center';
+            wrap.className = 'relative flex items-center justify-center w-9 h-9';
             wrap.appendChild(btn);
 
             const unlockBadge = document.createElement('div');
@@ -793,27 +640,27 @@ export default function ArtifactsView({
             unlockBadge.appendChild(createLockSvgElement(true, 9));
             wrap.appendChild(unlockBadge);
 
-            btn.addEventListener('click', (e) => {
-              e.stopPropagation();
-              setSelectedArtifactId(pin.id);
-            });
-
-            const marker = new maplibregl.Marker({ element: wrap, anchor: 'center' })
-              .setLngLat([pin.lng, pin.lat])
-              .addTo(map);
-            markersRef.current.push(marker);
-            return;
+            rootEl = wrap;
           }
         }
 
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
+          L.DomEvent.stopPropagation(e);
           setSelectedArtifactId(pin.id);
         });
 
-        const marker = new maplibregl.Marker({ element: btn, anchor: 'center' })
-          .setLngLat([pin.lng, pin.lat])
-          .addTo(map);
+        const marker = L.marker([pin.lat, pin.lng], {
+          icon: L.divIcon({
+            className: 'artifact-leaflet-icon',
+            html: '',
+            iconSize: [36, 36],
+            iconAnchor: [18, 18],
+          }),
+          keyboard: false,
+          zIndexOffset: isOwn ? 350 : 300,
+        }).addTo(map);
+        marker.getElement()?.appendChild(rootEl);
         markersRef.current.push(marker);
       }
     });
@@ -831,7 +678,8 @@ export default function ArtifactsView({
   };
 
   const handleRecenter = async () => {
-    const coords = await requestUserLocation({ flyTo: true, zoom: Math.max(DEFAULT_USER_ZOOM, mapRef.current?.getZoom() || DEFAULT_USER_ZOOM) });
+    const targetZoom = Math.max(DEFAULT_USER_ZOOM, mapRef.current?.getZoom() || DEFAULT_USER_ZOOM);
+    const coords = await requestUserLocation({ flyTo: true, zoom: targetZoom });
     if (coords) {
       fetchArtifactsForMap({ force: true });
     }
@@ -840,10 +688,8 @@ export default function ArtifactsView({
   const handleSavedArtifact = ({ lat, lng, id }: { lat: number; lng: number; id?: string }) => {
     cachedFetchRef.current = null;
     if (!editingArtifact && mapRef.current) {
-      mapRef.current.flyTo({
-        center: [lng, lat],
-        zoom: Math.max(mapRef.current.getZoom(), 14.5),
-        duration: 500,
+      mapRef.current.flyTo([lat, lng], Math.max(mapRef.current.getZoom(), 14.5), {
+        duration: 0.5,
       });
     }
     fetchArtifactsForMap({ force: true });
@@ -860,8 +706,8 @@ export default function ArtifactsView({
   };
 
   return (
-    <div className="relative w-full h-full bg-black overflow-hidden">
-      {/* Live True-Black MapLibre Canvas */}
+    <div className="relative w-full h-full bg-[#14161a] overflow-hidden">
+      {/* Hardware-accelerated Leaflet Dark Map (pure HTML tiles, zero WebGL/Worker) */}
       <div ref={mapContainerRef} className="absolute inset-0 w-full h-full" />
 
       {/* Sleek Top Breathing Halo Loader */}
@@ -907,28 +753,8 @@ export default function ArtifactsView({
         </div>
       </div>
 
-      {/* Recoverable notice if map style or WebGL worker fails to load */}
-      {mapError && (
-        <div className="absolute inset-x-6 top-1/2 -translate-y-1/2 z-20 flex justify-center">
-          <div className="max-w-xs rounded-2xl bg-zinc-950/92 border border-white/15 backdrop-blur-xl px-5 py-4 text-center shadow-2xl">
-            <p className="text-xs font-medium text-white/90">{mapError}</p>
-            <button
-              type="button"
-              onClick={() => {
-                cachedDarkStylePromise = null;
-                setMapError(null);
-                setMapRetryKey((n) => n + 1);
-              }}
-              className="mt-3 px-4 py-1.5 rounded-full bg-white text-black text-xs font-semibold active:scale-95 transition-transform"
-            >
-              Retry
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Calm empty / setup notice if SQL migration hasn't been executed yet */}
-      {setupMissing && !mapError && (
+      {setupMissing && (
         <div className="absolute top-16 left-4 right-4 z-20 pointer-events-none flex justify-center">
           <div className="pointer-events-auto max-w-sm rounded-2xl bg-zinc-950/92 border border-white/15 backdrop-blur-xl px-4 py-3 text-center">
             <p className="text-xs font-medium text-white/90">Database setup required</p>
@@ -940,7 +766,7 @@ export default function ArtifactsView({
       )}
 
       {/* Subtle quiet empty hint when zoomed in with no results */}
-      {!loading && !setupMissing && !mapError && mapReady && items.length === 0 && (
+      {!loading && !setupMissing && mapReady && items.length === 0 && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2 z-10 pointer-events-none">
           <div className="px-3.5 py-1.5 rounded-full bg-black/70 border border-white/10 backdrop-blur-md text-[11px] text-white/45 whitespace-nowrap">
             No artifacts in this area
@@ -970,7 +796,7 @@ export default function ArtifactsView({
         </button>
       </div>
 
-      {/* Artifact Detail / Unlock Sheet */}
+      {/* Artifact Detail / Unlock Sheet (above isolated Leaflet container) */}
       <ArtifactDetailSheet
         artifactId={selectedArtifactId}
         currentUserId={currentUserId}
@@ -987,7 +813,7 @@ export default function ArtifactsView({
         reloadToken={detailReloadToken}
       />
 
-      {/* Create / Edit Artifact Sheet */}
+      {/* Create / Edit Artifact Sheet (above isolated Leaflet container) */}
       <CreateArtifactModal
         isOpen={showCreateModal}
         onClose={() => {

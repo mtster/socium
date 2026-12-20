@@ -505,34 +505,36 @@ export default function App() {
           className="shrink-0 h-12 flex items-center justify-between px-4 glass border-b border-white/10 relative z-40 bg-black/90 [touch-action:none] cursor-pointer"
         >
           <h1 className="text-xl font-bold tracking-tighter uppercase italic select-none">Socium</h1>
-          <div className="flex space-x-4">
+          <div className="flex items-center space-x-2">
             {activeTab === 'feed' && !isFeedInboxOpen && (
               <button
+                type="button"
                 id="feed-create-post-header-btn"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (handleClearVibeBubble) handleClearVibeBubble();
                   setIsCreatePostOpen(true);
                 }}
                 aria-label="New post"
-                className="text-white hover:text-white/80 transition-colors relative flex items-center justify-center"
+                className="p-1.5 text-white hover:text-white/80 transition-colors relative flex items-center justify-center"
               >
                 <Plus size={24} />
               </button>
             )}
             {activeTab === 'feed' && !isFeedInboxOpen && (
-              <button 
+              <button
+                type="button"
                 id="feed-inbox-header-btn"
                 onClick={(e) => {
                   e.stopPropagation();
                   if (handleClearVibeBubble) handleClearVibeBubble();
                   setIsFeedInboxOpen(true);
                 }}
-                className="text-white hover:text-white/80 transition-colors relative"
+                aria-label="Feed inbox"
+                className="p-1.5 text-white hover:text-white/80 transition-colors relative flex items-center justify-center"
               >
                 <Inbox size={24} />
                 {feedUnseenCount > 0 && (
-                  <div className="absolute top-0 right-[-2px] w-2.5 h-2.5 bg-blue-600 rounded-full border border-black shadow" />
+                  <div className="absolute top-1 right-0.5 w-2.5 h-2.5 bg-blue-600 rounded-full border border-black shadow" />
                 )}
               </button>
             )}
