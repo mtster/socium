@@ -14,7 +14,7 @@ import { motion, AnimatePresence, useMotionValue, useTransform, animate } from '
 import AddToHomeScreenModal from './components/AddToHomeScreenModal';
 import CompleteProfileModal from './components/CompleteProfileModal';
 import SharePostModal from './components/SharePostModal';
-import { Bell, ArrowLeft, Inbox, PlusSquare } from 'lucide-react';
+import { Bell, ArrowLeft, Inbox, Plus } from 'lucide-react';
 import { Toaster, toast } from 'react-hot-toast';
 import { useStore } from './store/useStore';
 import { CallsManager } from './components/chat/CallsManager';
@@ -517,7 +517,7 @@ export default function App() {
                 aria-label="New post"
                 className="text-white hover:text-white/80 transition-colors relative flex items-center justify-center"
               >
-                <PlusSquare size={24} />
+                <Plus size={24} />
               </button>
             )}
             {activeTab === 'feed' && !isFeedInboxOpen && (

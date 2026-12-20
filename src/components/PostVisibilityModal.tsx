@@ -32,6 +32,7 @@ interface PostVisibilityModalProps {
   initialAudience: string[];
   onSave: (mode: any, audience: string[]) => void;
   allowPublic?: boolean;
+  contained?: boolean;
   itemLabel?: string;
 }
 
@@ -43,6 +44,7 @@ export default function PostVisibilityModal({
   initialAudience,
   onSave,
   allowPublic = false,
+  contained = false,
   itemLabel = 'post',
 }: PostVisibilityModalProps) {
   // iPhone-style tab switcher: optional 'public' + 'allow' (who can see) vs 'restrict' (who cannot see)
@@ -293,10 +295,10 @@ export default function PostVisibilityModal({
           animate={{ y: 0 }}
           exit={{ y: '100%' }}
           transition={{ type: 'spring', damping: 26, stiffness: 220 }}
-          className="fixed inset-0 bg-black z-[110] flex flex-col"
+          className={contained ? "absolute inset-0 bg-black z-40 flex flex-col" : "fixed inset-0 bg-black z-[110] flex flex-col"}
         >
           {/* Header */}
-          <div className="flex items-center justify-between px-4 h-16 border-b border-white/10 shrink-0">
+          <div className={contained ? "flex items-center justify-between px-4 h-14 border-b border-white/10 shrink-0" : "flex items-center justify-between px-4 h-16 border-b border-white/10 shrink-0"}>
             <button
               type="button"
               onClick={onClose}

@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as maplibregl from 'maplibre-gl';
+// @ts-ignore - Vite worker URL query for MapLibre GL v6 ESM worker
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { motion, AnimatePresence } from 'motion/react';
-import { Plus, LocateFixed, Compass, Navigation } from 'lucide-react';
+import { Plus, LocateFixed } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '@/src/lib/supabase';
 import {
@@ -50,6 +52,11 @@ const FILTERS: { id: ArtifactFilter; label: string }[] = [
 ];
 
 const OPENFREEMAP_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
+
+// Required by MapLibre GL v6 ESM under Vite so tile decoding worker starts reliably
+if (typeof window !== 'undefined' && typeof maplibregl.setWorkerUrl === 'function') {
+  maplibregl.setWorkerUrl(maplibreWorkerUrl);
+}
 
 function readCachedCoords(): { lat: number; lng: number } | null {
   try {
@@ -172,9 +179,8 @@ export default function ArtifactsView({
   userCoordsRef.current = userCoords;
 
   const [permissionState, setPermissionState] = useState<'checking' | 'prompt' | 'granted' | 'denied'>('checking');
-  const [showPermissionCard, setShowPermissionCard] = useState(false);
-  const [hasDismissedPrompt, setHasDismissedPrompt] = useState(false);
   const [locating, setLocating] = useState(false);
+  const promptedOnVisitRef = useRef(false);
 
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [detailReloadToken, setDetailReloadToken] = useState(0);
@@ -271,7 +277,6 @@ export default function ArtifactsView({
             };
             setLocating(false);
             setPermissionState('granted');
-            setShowPermissionCard(false);
             setUserCoords(coords);
             userCoordsRef.current = coords;
             saveCachedCoords(coords);
@@ -292,7 +297,7 @@ export default function ArtifactsView({
             if (err.code === err.PERMISSION_DENIED) {
               setPermissionState('denied');
               if (!opts?.silent) {
-                toast.error('Location permission was denied.');
+                toast.error('Location is blocked. Allow it in your browser or device settings, then tap again.');
               }
             } else if (!opts?.silent) {
               toast.error('Could not determine your location.');
@@ -310,48 +315,51 @@ export default function ArtifactsView({
     []
   );
 
-  // Check geolocation permission on mount
+  // Immediately request native location permission whenever user opens Artifacts
   useEffect(() => {
-    let mounted = true;
-    const checkPermission = async () => {
-      if (typeof navigator === 'undefined' || !navigator.geolocation) {
-        if (mounted) setPermissionState('denied');
-        return;
-      }
+    if (!isActive) {
+      promptedOnVisitRef.current = false;
+      return;
+    }
+    if (promptedOnVisitRef.current) return;
+    promptedOnVisitRef.current = true;
 
-      if (navigator.permissions && typeof navigator.permissions.query === 'function') {
-        try {
-          const status = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
+    let mounted = true;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setPermissionState('denied');
+      return;
+    }
+
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      navigator.permissions
+        .query({ name: 'geolocation' as PermissionName })
+        .then((status) => {
           if (!mounted) return;
           setPermissionState(status.state);
-          if (status.state === 'granted') {
-            setShowPermissionCard(false);
-            requestUserLocation({ flyTo: true, zoom: DEFAULT_USER_ZOOM, silent: true });
-          } else if (!hasDismissedPrompt) {
-            setShowPermissionCard(true);
-          }
           status.onchange = () => {
             if (!mounted) return;
             setPermissionState(status.state);
-            if (status.state === 'granted') {
-              setShowPermissionCard(false);
-            }
           };
-          return;
-        } catch {}
-      }
+          requestUserLocation({ flyTo: true, zoom: DEFAULT_USER_ZOOM, silent: true }).then((coords) => {
+            if (coords && mounted) fetchArtifactsForMap({ force: true });
+          });
+        })
+        .catch(() => {
+          if (!mounted) return;
+          requestUserLocation({ flyTo: true, zoom: DEFAULT_USER_ZOOM, silent: true }).then((coords) => {
+            if (coords && mounted) fetchArtifactsForMap({ force: true });
+          });
+        });
+    } else {
+      requestUserLocation({ flyTo: true, zoom: DEFAULT_USER_ZOOM, silent: true }).then((coords) => {
+        if (coords && mounted) fetchArtifactsForMap({ force: true });
+      });
+    }
 
-      if (mounted) {
-        setPermissionState('prompt');
-        if (!hasDismissedPrompt) setShowPermissionCard(true);
-      }
-    };
-
-    checkPermission();
     return () => {
       mounted = false;
     };
-  }, [hasDismissedPrompt, requestUserLocation]);
+  }, [isActive, requestUserLocation, fetchArtifactsForMap]);
 
   // Initialize MapLibre once
   useEffect(() => {
@@ -381,12 +389,17 @@ export default function ArtifactsView({
           if (layer.type === 'background') {
             map.setPaintProperty(layer.id, 'background-color', '#000000');
           } else if (layer.id === 'water' && layer.type === 'fill') {
-            map.setPaintProperty(layer.id, 'fill-color', '#08090b');
+            map.setPaintProperty(layer.id, 'fill-color', '#080a0d');
           }
         }
       } catch {}
+      map.resize();
       setMapReady(true);
       fetchArtifactsForMap({ force: true });
+    });
+
+    map.on('error', (e) => {
+      console.error('MapLibre error:', e?.error || e);
     });
 
     const handleMoveEnd = () => {
@@ -417,13 +430,19 @@ export default function ArtifactsView({
     };
   }, [fetchArtifactsForMap]);
 
-  // Ensure crisp canvas sizing whenever tab becomes active
+  // Ensure crisp canvas sizing immediately and after the slide-in animation settles
   useEffect(() => {
     if (isActive && mapRef.current) {
-      const id = window.requestAnimationFrame(() => {
+      const rafId = window.requestAnimationFrame(() => {
         mapRef.current?.resize();
       });
-      return () => window.cancelAnimationFrame(id);
+      const timerId = window.setTimeout(() => {
+        mapRef.current?.resize();
+      }, 280);
+      return () => {
+        window.cancelAnimationFrame(rafId);
+        window.clearTimeout(timerId);
+      };
     }
   }, [isActive]);
 
@@ -696,7 +715,7 @@ export default function ArtifactsView({
       )}
 
       {/* Subtle quiet empty hint when zoomed in with no results */}
-      {!loading && !setupMissing && mapReady && !showPermissionCard && items.length === 0 && (
+      {!loading && !setupMissing && mapReady && items.length === 0 && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2 z-10 pointer-events-none">
           <div className="px-3.5 py-1.5 rounded-full bg-black/70 border border-white/10 backdrop-blur-md text-[11px] text-white/45 whitespace-nowrap">
             No artifacts in this area
@@ -725,63 +744,6 @@ export default function ArtifactsView({
           <Plus size={24} strokeWidth={2.4} />
         </button>
       </div>
-
-      {/* Inline Location Permission Sheet (before triggering native browser prompt) */}
-      <AnimatePresence>
-        {showPermissionCard && permissionState !== 'granted' && (
-          <motion.div
-            key="artifacts-location-prompt"
-            initial={{ opacity: 0, y: 18 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 18 }}
-            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className="absolute inset-x-4 bottom-6 z-30 flex justify-center"
-          >
-            <div className="w-full max-w-sm rounded-3xl bg-zinc-950/95 border border-white/12 backdrop-blur-xl p-5 shadow-[0_20px_50px_rgba(0,0,0,0.85)]">
-              <div className="flex items-start gap-3.5">
-                <div className="w-10 h-10 rounded-full bg-white/[0.08] border border-white/10 flex items-center justify-center shrink-0 text-white/85">
-                  <Compass size={20} />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="text-sm font-semibold text-white">Discover nearby artifacts</h3>
-                  <p className="text-xs text-white/50 mt-1 leading-relaxed">
-                    Allow location access to jump to your area, place memories, and unlock geo-locked artifacts around you.
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2.5 mt-4">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHasDismissedPrompt(true);
-                    setShowPermissionCard(false);
-                  }}
-                  className="flex-1 py-2.5 rounded-full bg-white/[0.07] text-xs font-medium text-white/70 hover:text-white active:scale-95 transition-all"
-                >
-                  Browse map
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const coords = await requestUserLocation({ flyTo: true, zoom: DEFAULT_USER_ZOOM });
-                    if (coords) {
-                      fetchArtifactsForMap({ force: true });
-                    } else {
-                      setHasDismissedPrompt(true);
-                      setShowPermissionCard(false);
-                    }
-                  }}
-                  disabled={locating}
-                  className="flex-1 py-2.5 rounded-full bg-white text-black text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition-transform disabled:opacity-60"
-                >
-                  <Navigation size={12} />
-                  <span>{locating ? 'Locating...' : 'Enable location'}</span>
-                </button>
-              </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
 
       {/* Artifact Detail / Unlock Sheet */}
       <ArtifactDetailSheet

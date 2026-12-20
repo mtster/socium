@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Lock, RefreshCw, Edit2, Trash2, Loader2, Navigation } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -150,7 +151,7 @@ export default function ArtifactDetailSheet({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18 }}
             onClick={onClose}
-            className="fixed inset-0 bg-black/55 backdrop-blur-[2px] z-[105] flex items-end justify-center"
+            className="absolute inset-0 bg-black/55 backdrop-blur-[2px] z-30 flex items-end justify-center"
           >
             <motion.div
               key="artifact-sheet-panel"
@@ -159,7 +160,7 @@ export default function ArtifactDetailSheet({
               exit={{ y: '100%' }}
               transition={{ type: 'spring', damping: 30, stiffness: 300 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-lg bg-zinc-950 border-t border-white/10 rounded-t-3xl pb-safe max-h-[82dvh] flex flex-col overflow-hidden"
+              className="w-full max-w-lg bg-zinc-950 border-t border-white/10 rounded-t-3xl max-h-[88%] flex flex-col overflow-hidden"
             >
               {/* Drag Handle */}
               <div className="pt-3 pb-1 flex justify-center shrink-0">
@@ -359,34 +360,37 @@ export default function ArtifactDetailSheet({
         )}
       </AnimatePresence>
 
-      {/* Fullscreen Photo Preview */}
-      <AnimatePresence>
-        {fullscreenImage && (
-          <motion.div
-            key="artifact-photo-viewer"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setFullscreenImage(null)}
-            className="fixed inset-0 bg-black z-[140] flex items-center justify-center p-4"
-          >
-            <button
-              type="button"
+      {/* Fullscreen Photo Preview (portaled above header and navbar) */}
+      {typeof document !== 'undefined' && createPortal(
+        <AnimatePresence>
+          {fullscreenImage && (
+            <motion.div
+              key="artifact-photo-viewer"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
               onClick={() => setFullscreenImage(null)}
-              aria-label="Close photo"
-              className="absolute top-[calc(1rem+env(safe-area-inset-top))] right-4 w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-white"
+              className="fixed inset-0 bg-black z-[140] flex items-center justify-center p-4"
             >
-              <X size={20} />
-            </button>
-            <img
-              src={fullscreenImage}
-              alt="Artifact fullscreen"
-              referrerPolicy="no-referrer"
-              className="max-w-full max-h-full object-contain rounded-lg"
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
+              <button
+                type="button"
+                onClick={() => setFullscreenImage(null)}
+                aria-label="Close photo"
+                className="absolute top-[calc(1rem+env(safe-area-inset-top))] right-4 w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-white"
+              >
+                <X size={20} />
+              </button>
+              <img
+                src={fullscreenImage}
+                alt="Artifact fullscreen"
+                referrerPolicy="no-referrer"
+                className="max-w-full max-h-full object-contain rounded-lg"
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>,
+        document.body
+      )}
     </>
   );
 }

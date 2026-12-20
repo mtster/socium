@@ -221,10 +221,10 @@ export default function CreateArtifactModal({
           animate={{ y: 0 }}
           exit={{ y: '100%' }}
           transition={{ type: 'spring', damping: 28, stiffness: 260 }}
-          className="fixed inset-0 bg-black z-[115] flex flex-col max-w-lg mx-auto"
+          className="absolute inset-0 bg-black z-30 flex flex-col"
         >
           {/* Header */}
-          <div className="shrink-0 pt-safe border-b border-white/10 bg-black/95">
+          <div className="shrink-0 border-b border-white/10 bg-black/95">
             <div className="flex items-center justify-between px-4 h-14">
               <button
                 type="button"
@@ -255,7 +255,7 @@ export default function CreateArtifactModal({
           </div>
 
           {/* Body */}
-          <div className="flex-1 overflow-y-auto px-4 py-5 space-y-6 pb-safe">
+          <div className="flex-1 overflow-y-auto px-4 py-5 space-y-6">
             {/* Location readout */}
             <div className="flex items-center justify-between py-2.5 border-b border-white/10">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -422,6 +422,7 @@ export default function CreateArtifactModal({
             initialMode={visibilityMode}
             initialAudience={audience}
             allowPublic={true}
+            contained={true}
             itemLabel="artifact"
             onSave={(mode: ArtifactVisibilityMode, nextAudience: string[]) => {
               setVisibilityMode(mode);
