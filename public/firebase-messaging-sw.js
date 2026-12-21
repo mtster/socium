@@ -85,82 +85,6 @@ function savePendingRouteToIdb(routeData) {
   });
 }
 
-function incrementScopeCount(cleanupKey) {
-  if (!cleanupKey) return Promise.resolve(1);
-  return new Promise(function(resolve) {
-    let settled = false;
-    function finish(val) {
-      if (settled) return;
-      settled = true;
-      resolve(val);
-    }
-    // Fail open quickly so showNotification() is never delayed on iOS WebKit
-    setTimeout(function() { finish(1); }, 200);
-    openNotifDb().then(function(db) {
-      if (!db) {
-        finish(1);
-        return;
-      }
-      try {
-        const tx = db.transaction('counts', 'readwrite');
-        const store = tx.objectStore('counts');
-        const getReq = store.get(cleanupKey);
-        let nextCount = 1;
-        getReq.onsuccess = function() {
-          const prev = Number(getReq.result) || 0;
-          nextCount = prev + 1;
-          try { store.put(nextCount, cleanupKey); } catch (_) {}
-        };
-        tx.oncomplete = function() {
-          try { db.close(); } catch (_) {}
-          finish(nextCount);
-        };
-        tx.onerror = function() {
-          try { db.close(); } catch (_) {}
-          finish(1);
-        };
-      } catch (_) {
-        try { db.close(); } catch (__) {}
-        finish(1);
-      }
-    });
-  });
-}
-
-function resetScopeCount(cleanupKey) {
-  if (!cleanupKey) return Promise.resolve();
-  return new Promise(function(resolve) {
-    let settled = false;
-    function finish() {
-      if (settled) return;
-      settled = true;
-      resolve();
-    }
-    setTimeout(finish, 250);
-    openNotifDb().then(function(db) {
-      if (!db) {
-        finish();
-        return;
-      }
-      try {
-        const tx = db.transaction('counts', 'readwrite');
-        tx.objectStore('counts').delete(cleanupKey);
-        tx.oncomplete = function() {
-          try { db.close(); } catch (_) {}
-          finish();
-        };
-        tx.onerror = function() {
-          try { db.close(); } catch (_) {}
-          finish();
-        };
-      } catch (_) {
-        try { db.close(); } catch (__) {}
-        finish();
-      }
-    });
-  });
-}
-
 function broadcastRouteMessage(msg) {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
@@ -208,7 +132,7 @@ function sendMessageWithAck(targetClient, msg, timeoutMs) {
     }
 
     broadcastRouteMessage(msg);
-    setTimeout(function() { done(false); }, timeoutMs || 350);
+    setTimeout(function() { done(false); }, timeoutMs || 800);
   });
 }
 
@@ -375,15 +299,11 @@ function scopeToTag(scope) {
 }
 
 function closeNotificationsByScope(scope) {
-  if (!scope) return Promise.resolve();
-  const cleanupKey = scopeToCleanupKey(scope);
-  const resetPromise = cleanupKey ? resetScopeCount(cleanupKey) : Promise.resolve();
-
-  if (!self.registration || !self.registration.getNotifications) {
-    return resetPromise;
+  if (!scope || !self.registration || !self.registration.getNotifications) {
+    return Promise.resolve();
   }
   // Deliberately call getNotifications() with NO tag filter for cross-browser compatibility
-  const closePromise = self.registration.getNotifications()
+  return self.registration.getNotifications()
     .then(function(list) {
       list.forEach(function(n) {
         if (notificationMatchesScope(n, scope)) {
@@ -392,8 +312,6 @@ function closeNotificationsByScope(scope) {
       });
     })
     .catch(function() {});
-
-  return Promise.all([resetPromise, closePromise]);
 }
 
 function closeNotificationsByTag(tag) {
@@ -416,16 +334,6 @@ self.addEventListener('message', function(event) {
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'CLEAR_NOTIFICATIONS' && msg.scope) {
     event.waitUntil(closeNotificationsByScope(msg.scope));
-  }
-});
-
-self.addEventListener('notificationclose', function(event) {
-  const dataNode = (event.notification && event.notification.data) || {};
-  const meta = extractRouteMetadata(dataNode, '/');
-  const scope = deriveNotificationScope(meta, dataNode, event.notification && event.notification.tag);
-  const cleanupKey = scopeToCleanupKey(scope);
-  if (cleanupKey) {
-    event.waitUntil(resetScopeCount(cleanupKey));
   }
 });
 
@@ -471,14 +379,20 @@ function extractRouteMetadata(container, rawFallbackUrl) {
   let tab = cleanRouteId(dataNode.tab || nestedData.tab || fcmNode.tab);
   let requesterId = cleanRouteId(dataNode.requesterId || dataNode.requester_id || nestedData.requesterId || fcmNode.requesterId);
 
+  const explicitType = cleanRouteId(dataNode.type || nestedData.type || fcmNode.type).toLowerCase();
+  const explicitCategory = cleanRouteId(dataNode.category || nestedData.category || fcmNode.category).toLowerCase();
+  const explicitChatKind = cleanRouteId(dataNode.chatKind || nestedData.chatKind || fcmNode.chatKind).toLowerCase();
+
   try {
     const parsedUrl = new URL(String(rawUrl), self.location.origin);
     const pathMatch = parsedUrl.pathname.match(/^\/chat\/([^/?#]+)$/);
     if (pathMatch && pathMatch[1]) {
       const pathId = cleanRouteId(decodeURIComponent(pathMatch[1]));
-      const pathType = parsedUrl.searchParams.get('type');
+      const pathType = cleanRouteId(parsedUrl.searchParams.get('type')).toLowerCase();
       if (pathType === 'group' && !groupChatId) {
         groupChatId = pathId;
+      } else if (pathType === 'dm' && !senderId) {
+        senderId = pathId;
       } else if (!genericChatId && !groupChatId && !senderId) {
         genericChatId = pathId;
       }
@@ -520,13 +434,30 @@ function extractRouteMetadata(container, rawFallbackUrl) {
     fcmNotif.title
   );
 
+  // Resolve unambiguous chat kind so DM notifications never fall back to slow 'auto' lookups
+  let chatKind = '';
+  if (groupChatId || explicitChatKind === 'group' || explicitCategory === 'group' || explicitType === 'group') {
+    chatKind = 'group';
+  } else if (
+    explicitChatKind === 'dm' ||
+    explicitCategory === 'dm' ||
+    explicitType === 'chat' ||
+    (senderId && !groupChatId && (!genericChatId || genericChatId === senderId))
+  ) {
+    chatKind = 'dm';
+  }
+
   let absoluteUrl = self.location.origin + '/';
   if (callId) {
     absoluteUrl = new URL('/?incoming_call=' + encodeURIComponent(callId), self.location.origin).href;
   } else if (activityId) {
     absoluteUrl = new URL('/?activity_id=' + encodeURIComponent(activityId), self.location.origin).href;
-  } else if (groupChatId) {
-    absoluteUrl = new URL('/chat/' + encodeURIComponent(groupChatId) + '?type=group', self.location.origin).href;
+  } else if (chatKind === 'group' && (groupChatId || genericChatId)) {
+    const gid = groupChatId || genericChatId;
+    absoluteUrl = new URL('/chat/' + encodeURIComponent(gid) + '?type=group', self.location.origin).href;
+  } else if (chatKind === 'dm' && (senderId || genericChatId)) {
+    const peer = senderId || genericChatId;
+    absoluteUrl = new URL('/chat/' + encodeURIComponent(peer) + '?type=dm', self.location.origin).href;
   } else if (genericChatId) {
     absoluteUrl = new URL('/chat/' + encodeURIComponent(genericChatId), self.location.origin).href;
   } else if (senderId) {
@@ -548,6 +479,7 @@ function extractRouteMetadata(container, rawFallbackUrl) {
     groupChatId: groupChatId,
     chatId: genericChatId,
     senderId: senderId,
+    chatKind: chatKind,
     tab: tab,
     requesterId: requesterId,
     titleHint: titleHint,
@@ -612,59 +544,38 @@ self.addEventListener('push', function(event) {
     if (!Number.isNaN(parsed)) payloadBadge = parsed;
   }
 
-  const countPromise = (!isIncomingCall && scopeInfo && scopeInfo.cleanupKey)
-    ? incrementScopeCount(scopeInfo.cleanupKey)
-    : Promise.resolve(1);
-
-  const showPromise = countPromise.then(function(unreadCount) {
-    let displayTitle = title;
-    let displayBody = body;
-
-    if (!isIncomingCall && unreadCount > 1 && scopeInfo) {
-      if (scopeInfo.kind === 'dm') {
-        displayBody = unreadCount + ' new messages · ' + (body || 'New message');
-      } else if (scopeInfo.kind === 'group') {
-        displayBody = unreadCount + ' new messages · ' + (body || 'New message');
-      } else if (scopeInfo.kind === 'feed') {
-        displayTitle = 'Socium';
-        displayBody = unreadCount + ' new updates · ' + title + (body ? ' ' + body : '');
-      } else if (scopeInfo.kind === 'request') {
-        displayTitle = 'Connection Requests';
-        displayBody = unreadCount + ' pending requests' + (body ? ' · ' + body : '');
-      }
+  // Display the exact payload title and body immediately (no unread count prefixing)
+  const showOptions = {
+    body: body,
+    icon: webpushNotif.icon || notifBlock.icon || '/icon-192.png',
+    badge: '/icon-192.png',
+    ...(canonicalTag ? { tag: canonicalTag, renotify: effectiveRenotify } : {}),
+    ...(isIncomingCall ? {
+      requireInteraction: true,
+      vibrate: [500, 200, 500],
+      actions: [
+        { action: 'answer', title: 'Answer' },
+        { action: 'decline', title: 'Decline' }
+      ]
+    } : {}),
+    data: {
+      type: inferredType,
+      category: scopeInfo ? scopeInfo.category : '',
+      cleanupKey: scopeInfo ? scopeInfo.cleanupKey : '',
+      chatKind: routeMeta.chatKind || (scopeInfo && (scopeInfo.kind === 'dm' || scopeInfo.kind === 'group') ? scopeInfo.kind : ''),
+      callId: routeMeta.callId,
+      activityId: routeMeta.activityId,
+      groupChatId: routeMeta.groupChatId,
+      chatId: routeMeta.chatId,
+      senderId: routeMeta.senderId,
+      tab: routeMeta.tab,
+      requesterId: routeMeta.requesterId,
+      titleHint: title,
+      url: routeMeta.url
     }
+  };
 
-    const showOptions = {
-      body: displayBody,
-      icon: webpushNotif.icon || notifBlock.icon || '/icon-192.png',
-      badge: '/icon-192.png',
-      ...(canonicalTag ? { tag: canonicalTag, renotify: effectiveRenotify } : {}),
-      ...(isIncomingCall ? {
-        requireInteraction: true,
-        vibrate: [500, 200, 500],
-        actions: [
-          { action: 'answer', title: 'Answer' },
-          { action: 'decline', title: 'Decline' }
-        ]
-      } : {}),
-      data: {
-        type: inferredType,
-        category: scopeInfo ? scopeInfo.category : '',
-        cleanupKey: scopeInfo ? scopeInfo.cleanupKey : '',
-        callId: routeMeta.callId,
-        activityId: routeMeta.activityId,
-        groupChatId: routeMeta.groupChatId,
-        chatId: routeMeta.chatId,
-        senderId: routeMeta.senderId,
-        tab: routeMeta.tab,
-        requesterId: routeMeta.requesterId,
-        titleHint: title,
-        url: routeMeta.url
-      }
-    };
-
-    return self.registration.showNotification(displayTitle, showOptions);
-  });
+  const showPromise = self.registration.showNotification(title, showOptions);
 
   const badgePromise = isIncomingCall
     ? Promise.resolve()
@@ -770,7 +681,7 @@ self.addEventListener('notificationclick', function(event) {
           if ('focus' in targetClient) {
             await Promise.resolve(targetClient.focus()).catch(function() {});
           }
-          const acked = await sendMessageWithAck(targetClient, callRouteData, 350);
+          const acked = await sendMessageWithAck(targetClient, callRouteData, 800);
           if (!acked) {
             if ('navigate' in targetClient) {
               await targetClient.navigate(absoluteCallUrl).catch(function() {
@@ -793,8 +704,11 @@ self.addEventListener('notificationclick', function(event) {
     routeType = 'OPEN_REQUESTS';
   }
 
+  const clickedScope = deriveNotificationScope(meta, dataNode, event.notification.tag);
   const routeData = {
     type: routeType,
+    category: clickedScope ? clickedScope.category : cleanRouteId(dataNode.category).toLowerCase(),
+    chatKind: meta.chatKind || (clickedScope && (clickedScope.kind === 'dm' || clickedScope.kind === 'group') ? clickedScope.kind : ''),
     activityId: meta.activityId,
     senderId: meta.senderId,
     groupChatId: meta.groupChatId,
@@ -806,9 +720,7 @@ self.addEventListener('notificationclick', function(event) {
     timestamp: Date.now()
   };
 
-  // Sweep all stale banners belonging to the clicked scope (e.g., all 7 DMs from User A,
-  // or all feed notifications, or all messages in Group G) without touching unrelated threads.
-  const clickedScope = deriveNotificationScope(meta, dataNode, event.notification.tag);
+  // Sweep matching stale banners where the OS allows programmatic dismissal (no-op on iOS WebKit Bug 280766)
   const cleanupPromise = clickedScope ? closeNotificationsByScope(clickedScope) : Promise.resolve();
 
   // Start storage persistence and stale cleanup immediately in parallel WITHOUT blocking matchAll/openWindow!
@@ -834,7 +746,7 @@ self.addEventListener('notificationclick', function(event) {
       await Promise.resolve(targetClient.focus()).catch(function() {});
     }
 
-    const acked = await sendMessageWithAck(targetClient, routeData, 350);
+    const acked = await sendMessageWithAck(targetClient, routeData, 800);
     if (!acked) {
       if ('navigate' in targetClient) {
         await targetClient.navigate(routeData.url).catch(function() {

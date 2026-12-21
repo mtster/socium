@@ -190,7 +190,7 @@ serve(async (req) => {
             renotify: true
           },
           fcm_options: {
-            link: `/?chat_with=${message.sender_id}`
+            link: `/chat/${message.sender_id}?type=dm`
           }
         },
         android: {
@@ -215,7 +215,7 @@ serve(async (req) => {
           cleanupKey: `dm:${senderIdStr}`,
           title: senderName,
           body: bodyText,
-          url: `/?chatId=${message.sender_id}`,
+          url: `/chat/${message.sender_id}?type=dm`,
           senderId: message.sender_id || "",
           badge: String(badgeCount)
         }
