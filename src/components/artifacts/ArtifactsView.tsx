@@ -75,7 +75,21 @@ function loadUnifiedMapStyle(initialTheme: MapTheme): Promise<maplibregl.StyleSp
         return res.json();
       })
       .then((raw: maplibregl.StyleSpecification) => {
-        const layers = Array.isArray(raw.layers) ? [...raw.layers] : [];
+        const removedDashedLayers = new Set([
+          'railway_transit_dashline',
+          'railway_minor_dashline',
+          'railway_dashline',
+        ]);
+        const layers = (Array.isArray(raw.layers) ? raw.layers : [])
+          .filter((layer: any) => !removedDashedLayers.has(layer?.id))
+          .map((layer: any) => {
+            if (layer?.paint && 'line-dasharray' in layer.paint && layer?.['source-layer'] === 'transportation') {
+              const nextPaint = { ...layer.paint };
+              delete nextPaint['line-dasharray'];
+              return { ...layer, paint: nextPaint };
+            }
+            return layer;
+          });
         const usedSources = new Set(layers.map((l: any) => l.source).filter(Boolean));
         const sources: Record<string, any> = {};
         for (const [key, value] of Object.entries(raw.sources || {})) {

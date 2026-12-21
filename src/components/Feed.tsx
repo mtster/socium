@@ -1,10 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { supabase } from '@/src/lib/supabase';
 import { Post } from '@/src/types';
 import PostCard from './PostCard';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { useStore } from '../store/useStore';
 import { logFeedActivity } from '@/src/lib/feed';
+
+const playedInitialFeedWaveUsers = new Set<string>();
 
 interface FeedProps {
   currentUserId: string;
@@ -13,6 +15,8 @@ interface FeedProps {
 }
 
 export default function Feed({ currentUserId, onUserClick, activeTab }: FeedProps) {
+  const prefersReducedMotion = useReducedMotion();
+  const shouldPlayFirstLoadWaveRef = useRef(!playedInitialFeedWaveUsers.has(currentUserId));
   const { 
     feedPosts, 
     hasLoadedFeedPosts,
@@ -171,7 +175,15 @@ export default function Feed({ currentUserId, onUserClick, activeTab }: FeedProp
     }
   };
 
-  const showBreathingLoader = loading || isFetchingFeedPosts;
+  const showBreathingLoader = (loading && !hasLoadedFeedPosts) || isFetchingFeedPosts;
+  const playFirstLoadWave = !showBreathingLoader && shouldPlayFirstLoadWaveRef.current && feedPosts.length > 0;
+
+  useLayoutEffect(() => {
+    if (!showBreathingLoader && feedPosts.length > 0) {
+      playedInitialFeedWaveUsers.add(currentUserId);
+      shouldPlayFirstLoadWaveRef.current = false;
+    }
+  }, [showBreathingLoader, feedPosts.length, currentUserId]);
 
   return (
     <div ref={feedRootRef} className="min-h-full relative">
@@ -197,18 +209,26 @@ export default function Feed({ currentUserId, onUserClick, activeTab }: FeedProp
       <div className="pb-6 pt-0">
         {feedPosts.length > 0 ? (
           <>
-            {feedPosts.map((post: Post) => (
-              <div key={post.id}>
-                <PostCard 
-                  post={post} 
-                  currentUserId={currentUserId}
-                  onUserClick={onUserClick}
-                  onDelete={handleDeletePost}
-                  onLike={handleLikePost}
-                  onRefetch={() => fetchFeedPosts(currentUserId, true)}
-                />
-              </div>
-            ))}
+            {feedPosts.map((post: Post, idx: number) => {
+              const rowDelay = playFirstLoadWave ? 0.03 + Math.min(idx, 11) * 0.036 : undefined;
+              return (
+                <motion.div
+                  key={post.id}
+                  initial={prefersReducedMotion || rowDelay === undefined ? false : { opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={rowDelay !== undefined ? { duration: 0.36, delay: rowDelay, ease: [0.22, 1, 0.36, 1] } : undefined}
+                >
+                  <PostCard 
+                    post={post} 
+                    currentUserId={currentUserId}
+                    onUserClick={onUserClick}
+                    onDelete={handleDeletePost}
+                    onLike={handleLikePost}
+                    onRefetch={() => fetchFeedPosts(currentUserId, true)}
+                  />
+                </motion.div>
+              );
+            })}
 
             {/* Bottom Sentinel for instantaneous infinite scrolling */}
             <div ref={sentinelRef} className="h-6 w-full flex items-center justify-center">
@@ -218,10 +238,15 @@ export default function Feed({ currentUserId, onUserClick, activeTab }: FeedProp
             </div>
           </>
         ) : !showBreathingLoader ? (
-          <div className="px-10 py-32 text-center">
+          <motion.div
+            initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+            className="px-10 py-32 text-center"
+          >
             <p className="text-white/40 font-medium">The feed is silent.</p>
             <p className="text-xs text-white/20 mt-1">Be the first to share a story.</p>
-          </div>
+          </motion.div>
         ) : null}
       </div>
     </div>

@@ -321,6 +321,32 @@ export default function App() {
   // 4. Initial session bootstrap + feed prefetch sync
   useEffect(() => {
     let mounted = true;
+    let bootCompleted = false;
+
+    const finishBoot = () => {
+      if (!mounted || bootCompleted) return;
+      bootCompleted = true;
+      setBootReady(true);
+    };
+
+    const waitForFeedAndFinishBoot = async (uid: string) => {
+      const store = useStore.getState();
+      const feedTask = store.fetchFeedPosts(uid);
+      store.fetchProfile(uid);
+
+      if (!isFeedLandingRoute() || store.hasLoadedFeedPosts) {
+        finishBoot();
+        return;
+      }
+
+      // Hold the Socium boot screen until initial feed data is ready (up to 4s cap)
+      // so the user lands directly on a populated feed instead of waiting twice.
+      await Promise.race([
+        feedTask,
+        new Promise<void>(resolve => setTimeout(resolve, 4000)),
+      ]);
+      finishBoot();
+    };
 
     // If returning from OAuth provider, clean up the URL to prevent showing the callback path
     if (typeof window !== 'undefined' && window.location.pathname === '/auth/callback') {
@@ -345,39 +371,27 @@ export default function App() {
 
       const uid = currentSession?.user?.id;
       if (!uid) {
-        setBootReady(true);
+        finishBoot();
         return;
       }
 
-      const store = useStore.getState();
-      const feedTask = store.fetchFeedPosts(uid);
-      store.fetchProfile(uid);
-
-      if (!isFeedLandingRoute() || store.hasLoadedFeedPosts) {
-        setBootReady(true);
-        return;
-      }
-
-      // Hold the Socium boot screen until initial feed data is ready (up to 2.2s cap)
-      // so the user lands directly on a populated feed instead of waiting twice.
-      await Promise.race([
-        feedTask,
-        new Promise<void>(resolve => setTimeout(resolve, 2200)),
-      ]);
-      if (mounted) {
-        setBootReady(true);
-      }
+      await waitForFeedAndFinishBoot(uid);
     });
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, currentSession) => {
       applySession(currentSession);
-      if (currentSession?.user?.id) {
-        useStore.getState().fetchFeedPosts(currentSession.user.id);
-      }
-      if (mounted && (event !== 'INITIAL_SESSION' || !currentSession)) {
-        setBootReady(true);
+      const uid = currentSession?.user?.id;
+      if (uid) {
+        if (!bootCompleted) {
+          // Wait for feed prefetch instead of dismissing the boot screen early on TOKEN_REFRESHED
+          waitForFeedAndFinishBoot(uid);
+        } else {
+          useStore.getState().fetchFeedPosts(uid);
+        }
+      } else if (mounted && (event !== 'INITIAL_SESSION' || !currentSession)) {
+        finishBoot();
       }
     });
 
