@@ -63,30 +63,6 @@ function getCachedBootUserId(): string | null {
   return null;
 }
 
-function isFeedLandingRoute(): boolean {
-  if (typeof window === 'undefined') return true;
-  const url = new URL(window.location.href);
-  const path = url.pathname.replace(/\/+$/, '') || '/';
-  const sp = url.searchParams;
-  const hasDeepLinkParam = Boolean(
-    sp.get('incoming_call') ||
-    sp.get('activity_id') ||
-    sp.get('groupChatId') ||
-    sp.get('group_chat_id') ||
-    sp.get('groupId') ||
-    sp.get('group_id') ||
-    sp.get('chatId') ||
-    sp.get('chat_id') ||
-    sp.get('chat_with') ||
-    sp.get('chatWith') ||
-    sp.get('senderId') ||
-    sp.get('sender_id') ||
-    (sp.get('tab') && sp.get('tab') !== 'feed')
-  );
-  if (hasDeepLinkParam) return false;
-  return path === '/' || path === '/feed';
-}
-
 // Kick off initial feed & profile prefetch at module boot before React hydration finishes
 const specBootUserId = getCachedBootUserId();
 if (specBootUserId && typeof window !== 'undefined') {
@@ -107,7 +83,6 @@ export default function App() {
   } = useStore();
 
   const [session, setSession] = useState<any>(undefined);
-  const [bootReady, setBootReady] = useState(false);
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Eruda Tap System
@@ -318,34 +293,14 @@ export default function App() {
     };
   }, []);
 
-  // 4. Initial session bootstrap + feed prefetch sync
+  // 4. Initial session bootstrap + non-blocking background feed prefetch
   useEffect(() => {
     let mounted = true;
-    let bootCompleted = false;
 
-    const finishBoot = () => {
-      if (!mounted || bootCompleted) return;
-      bootCompleted = true;
-      setBootReady(true);
-    };
-
-    const waitForFeedAndFinishBoot = async (uid: string) => {
+    const prefetchForUser = (uid: string) => {
       const store = useStore.getState();
-      const feedTask = store.fetchFeedPosts(uid);
+      store.fetchFeedPosts(uid);
       store.fetchProfile(uid);
-
-      if (!isFeedLandingRoute() || store.hasLoadedFeedPosts) {
-        finishBoot();
-        return;
-      }
-
-      // Hold the Socium boot screen until initial feed data is ready (up to 4s cap)
-      // so the user lands directly on a populated feed instead of waiting twice.
-      await Promise.race([
-        feedTask,
-        new Promise<void>(resolve => setTimeout(resolve, 4000)),
-      ]);
-      finishBoot();
     };
 
     // If returning from OAuth provider, clean up the URL to prevent showing the callback path
@@ -354,6 +309,7 @@ export default function App() {
     }
 
     const applySession = (currentSession: any) => {
+      if (!mounted) return;
       setSession((prev: any) => {
         if (
           prev?.user?.id === currentSession?.user?.id &&
@@ -365,34 +321,19 @@ export default function App() {
       });
     };
 
-    supabase.auth.getSession().then(async ({ data: { session: currentSession } }) => {
+    supabase.auth.getSession().then(({ data: { session: currentSession } }) => {
       if (!mounted) return;
       applySession(currentSession);
-
       const uid = currentSession?.user?.id;
-      if (!uid) {
-        finishBoot();
-        return;
-      }
-
-      await waitForFeedAndFinishBoot(uid);
+      if (uid) prefetchForUser(uid);
     });
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, currentSession) => {
+    } = supabase.auth.onAuthStateChange((_event, currentSession) => {
       applySession(currentSession);
       const uid = currentSession?.user?.id;
-      if (uid) {
-        if (!bootCompleted) {
-          // Wait for feed prefetch instead of dismissing the boot screen early on TOKEN_REFRESHED
-          waitForFeedAndFinishBoot(uid);
-        } else {
-          useStore.getState().fetchFeedPosts(uid);
-        }
-      } else if (mounted && (event !== 'INITIAL_SESSION' || !currentSession)) {
-        finishBoot();
-      }
+      if (uid) prefetchForUser(uid);
     });
 
     return () => {
@@ -469,7 +410,7 @@ export default function App() {
     }
   };
 
-  if (session === undefined || !bootReady) {
+  if (session === undefined) {
     const syncDelay =
       typeof performance !== 'undefined'
         ? `-${Math.round(performance.now()) % 2100}ms`
