@@ -1,6 +1,6 @@
-import { initializeApp } from "firebase/app";
-import { getMessaging, getToken, deleteToken, onMessage } from "firebase/messaging";
-import { getDatabase } from "firebase/database";
+import { initializeApp, type FirebaseApp } from "firebase/app";
+import { getMessaging, getToken, deleteToken, onMessage, type Messaging } from "firebase/messaging";
+import { getDatabase, type Database } from "firebase/database";
 
 // TODO: Replace with your Firebase project configuration
 const firebaseConfig = {
@@ -13,13 +13,39 @@ const firebaseConfig = {
   databaseURL: import.meta.env.VITE_FIREBASE_DATABASE_URL
 };
 
-const app = initializeApp(firebaseConfig);
+const hasCoreFirebaseConfig = Boolean(
+  firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId
+);
 
-export const messaging = typeof window !== "undefined" && 'serviceWorker' in navigator 
-  ? getMessaging(app) 
-  : null;
+let app: FirebaseApp | null = null;
+let messaging: Messaging | null = null;
+let rtdb: Database | null = null;
 
-export const rtdb = getDatabase(app);
+if (hasCoreFirebaseConfig) {
+  try {
+    app = initializeApp(firebaseConfig);
+    if (typeof window !== "undefined" && 'serviceWorker' in navigator && firebaseConfig.messagingSenderId) {
+      try {
+        messaging = getMessaging(app);
+      } catch (err) {
+        console.warn("Firebase Messaging initialization skipped:", err);
+      }
+    }
+    if (firebaseConfig.databaseURL) {
+      try {
+        rtdb = getDatabase(app);
+      } catch (err) {
+        console.warn("Firebase RTDB initialization skipped:", err);
+      }
+    }
+  } catch (err) {
+    console.warn("Firebase initialization skipped:", err);
+  }
+} else {
+  console.warn("Firebase environment variables are missing; Realtime Database and Push Messaging are disabled.");
+}
+
+export { messaging, rtdb };
 
 export const setupForegroundMessageListener = (callback: (payload: any) => void) => {
   if (!messaging) return null;
