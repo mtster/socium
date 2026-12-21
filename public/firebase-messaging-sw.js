@@ -15,7 +15,7 @@ firebase.initializeApp({
   appId: "1:43198571088:web:97d0170b52ea90af146755"
 });
 
-const SW_VERSION = '282.0';
+const SW_VERSION = '283.0';
 const DEBUG_DB_NAME = 'socium-notif-debug';
 const DEBUG_STORE_NAME = 'logs';
 const DEBUG_MAX_ENTRIES = 30;
@@ -508,70 +508,6 @@ function scopeToTag(scope) {
   return '';
 }
 
-function collectNotificationsForScope(tagHints) {
-  const uniqueTags = [];
-  const seenTag = {};
-  (tagHints || []).forEach(function(t) {
-    const cleaned = cleanRouteId(t);
-    if (cleaned && !seenTag[cleaned]) {
-      seenTag[cleaned] = true;
-      uniqueTags.push(cleaned);
-    }
-  });
-
-  // Query BOTH unfiltered getNotifications() AND tag-filtered getNotifications({ tag })
-  // to work around iOS WebKit discrepancies between filtered and unfiltered queries (Bug #258922).
-  const queries = [self.registration.getNotifications().catch(function() { return []; })];
-  uniqueTags.forEach(function(t) {
-    queries.push(self.registration.getNotifications({ tag: t }).catch(function() { return []; }));
-  });
-
-  return Promise.all(queries).then(function(results) {
-    const unfiltered = Array.isArray(results[0]) ? results[0] : [];
-    const byTagLists = results.slice(1);
-    const merged = [];
-    const seenKeys = {};
-
-    function addIfNew(n, fromTagQuery) {
-      if (!n) return;
-      // Avoid deduplicating distinct notifications that share the exact same tag on iOS:
-      // prefer reference identity via Set if supported, otherwise close all instances directly.
-      merged.push({ n: n, fromTagQuery: fromTagQuery });
-    }
-
-    if (typeof Set !== 'undefined') {
-      const refSet = new Set();
-      unfiltered.forEach(function(n) {
-        if (n && !refSet.has(n)) {
-          refSet.add(n);
-          addIfNew(n, false);
-        }
-      });
-      byTagLists.forEach(function(arr) {
-        if (!Array.isArray(arr)) return;
-        arr.forEach(function(n) {
-          if (n && !refSet.has(n)) {
-            refSet.add(n);
-            addIfNew(n, true);
-          }
-        });
-      });
-    } else {
-      unfiltered.forEach(function(n) { addIfNew(n, false); });
-      byTagLists.forEach(function(arr) {
-        if (Array.isArray(arr)) arr.forEach(function(n) { addIfNew(n, true); });
-      });
-    }
-
-    return {
-      totalUnfiltered: unfiltered.length,
-      tagQueryCount: byTagLists.reduce(function(acc, arr) { return acc + (Array.isArray(arr) ? arr.length : 0); }, 0),
-      merged: merged,
-      unfiltered: unfiltered
-    };
-  });
-}
-
 function closeNotificationsByScope(scope, reason, extraTag) {
   if (!self.registration || !self.registration.getNotifications) {
     return swDebugLog('sw.cleanup.skip', { r: reason || '?', hasGet: false });
@@ -585,22 +521,29 @@ function closeNotificationsByScope(scope, reason, extraTag) {
     return Promise.resolve();
   }
 
-  return collectNotificationsForScope(tagHints)
-    .then(function(info) {
-      const matched = [];
-      for (let i = 0; i < info.merged.length; i++) {
-        const entry = info.merged[i];
-        const n = entry.n;
+  return self.registration.getNotifications()
+    .catch(function() { return []; })
+    .then(async function(unfiltered) {
+      const list = Array.isArray(unfiltered) ? unfiltered : [];
+      let matched = list.filter(function(n) {
         const nTag = cleanRouteId(n.tag);
-        const isMatch =
-          entry.fromTagQuery ||
-          (scope && notificationMatchesScope(n, scope)) ||
-          (fallbackTag && nTag === fallbackTag);
-        if (isMatch) matched.push(n);
+        return (scope && notificationMatchesScope(n, scope)) || (fallbackTag && nTag === fallbackTag);
+      });
+      let tagQueryCount = 0;
+
+      // Only query by { tag } if unfiltered found nothing (avoids WebKit returning fresh
+      // wrapper objects that double-count match/ok for identical notifications).
+      if (matched.length === 0 && tagHints.length > 0) {
+        for (let t = 0; t < tagHints.length; t++) {
+          const arr = await self.registration.getNotifications({ tag: tagHints[t] }).catch(function() { return []; });
+          if (Array.isArray(arr) && arr.length > 0) {
+            tagQueryCount += arr.length;
+            matched = matched.concat(arr);
+          }
+        }
       }
 
       // Immediately close every matching notification synchronously BEFORE any IndexedDB logging
-      // so iOS SpringBoard IPC fires before WebKit can suspend the Service Worker.
       let okCount = 0;
       let failCount = 0;
       let firstErr = '';
@@ -622,7 +565,7 @@ function closeNotificationsByScope(scope, reason, extraTag) {
       }
 
       const waitClose = closePromises.length > 0 ? Promise.all(closePromises) : Promise.resolve();
-      const beforeTags = summarizeTagCounts(info.unfiltered);
+      const beforeTags = summarizeTagCounts(list);
 
       return waitClose.then(function() {
         return self.registration.getNotifications().then(function(afterList) {
@@ -630,8 +573,8 @@ function closeNotificationsByScope(scope, reason, extraTag) {
             r: reason || '?',
             v: SW_VERSION,
             sc: shortDebugId(canonicalTag || fallbackTag),
-            tot: info.totalUnfiltered,
-            tagQ: info.tagQueryCount,
+            tot: list.length,
+            tagQ: tagQueryCount,
             match: matched.length,
             ok: okCount,
             fail: failCount,
@@ -644,7 +587,7 @@ function closeNotificationsByScope(scope, reason, extraTag) {
           return swDebugLog('sw.cleanup', {
             r: reason || '?',
             sc: shortDebugId(canonicalTag || fallbackTag),
-            tot: info.totalUnfiltered,
+            tot: list.length,
             match: matched.length,
             ok: okCount,
             fail: failCount

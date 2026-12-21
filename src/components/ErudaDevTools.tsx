@@ -80,7 +80,7 @@ function registerNotifDebugTab() {
             .join('');
 
     containerEl.innerHTML = `
-      <div style="padding:10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#f3f4f6;background:#111;min-height:100%;font-size:12px;">
+      <div style="padding:10px 10px 48px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#f3f4f6;background:#111;min-height:100%;font-size:12px;box-sizing:border-box;">
         <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
           <button data-nd="refresh" style="padding:6px 10px;background:#2563eb;color:#fff;border:none;border-radius:6px;font-size:11px;">Refresh</button>
           <button data-nd="copy" style="padding:6px 10px;background:#059669;color:#fff;border:none;border-radius:6px;font-size:11px;">Copy Report</button>
@@ -90,7 +90,7 @@ function registerNotifDebugTab() {
         </div>
         ${statusText ? `<div style="margin-bottom:8px;color:#fbbf24;font-size:11px;">${escapeHtml(statusText)}</div>` : ''}
         <div style="font-weight:700;margin-bottom:4px;color:#93c5fd;">Live Snapshot</div>
-        <pre style="margin:0 0 12px;padding:8px;background:#1a1a1a;border:1px solid #2a2a2a;border-radius:6px;white-space:pre-wrap;word-break:break-word;font-size:10px;max-height:180px;overflow:auto;">${snapText}</pre>
+        <pre style="margin:0 0 12px;padding:8px;background:#1a1a1a;border:1px solid #2a2a2a;border-radius:6px;white-space:pre-wrap;word-break:break-word;font-size:10px;">${snapText}</pre>
         <div style="font-weight:700;margin-bottom:4px;color:#6ee7b7;">Distilled Logs (${visibleLogs.length}/${MAX_LOGS_SHOWN}, newest first)</div>
         <div style="padding:0 8px;background:#1a1a1a;border:1px solid #2a2a2a;border-radius:6px;">${logsHtml}</div>
       </div>
@@ -148,14 +148,27 @@ function registerNotifDebugTab() {
       return;
     }
     try {
+      const rootScope = `${window.location.origin}/`;
+      const allRegs = await navigator.serviceWorker.getRegistrations().catch(() => [] as ServiceWorkerRegistration[]);
+      let removed = 0;
+      for (const r of allRegs) {
+        const scriptUrl = r.active?.scriptURL || r.waiting?.scriptURL || r.installing?.scriptURL || '';
+        const isRootFirebaseSw = scriptUrl.includes('firebase-messaging-sw.js') && r.scope === rootScope;
+        if (!isRootFirebaseSw) {
+          const ok = await r.unregister().catch(() => false);
+          if (ok) removed++;
+        }
+      }
       const reg = await navigator.serviceWorker.getRegistration();
       if (!reg) {
-        statusText = 'No SW registration found.';
+        statusText = removed > 0 ? `Removed ${removed} stale SW(s). No root SW found.` : 'No SW registration found.';
         render();
         return;
       }
       await reg.update();
-      statusText = 'SW update requested — force-close & reopen PWA if waiting/installing.';
+      statusText = removed > 0
+        ? `Removed ${removed} duplicate SW(s) & updated root SW — force-close & reopen PWA.`
+        : 'SW update requested — force-close & reopen PWA if waiting/installing.';
     } catch (err: any) {
       statusText = `SW update error: ${err?.message || String(err)}`;
     }
@@ -199,11 +212,23 @@ function registerNotifDebugTab() {
     }, 350);
   };
 
+  const applyScrollStyles = (el: HTMLElement | null) => {
+    if (!el) return;
+    el.style.height = '100%';
+    el.style.overflowY = 'auto';
+    el.style.overflowX = 'hidden';
+    el.style.boxSizing = 'border-box';
+    (el.style as any).webkitOverflowScrolling = 'touch';
+    el.style.touchAction = 'pan-y';
+    el.style.overscrollBehaviorY = 'contain';
+  };
+
   eruda.add({
     name: 'notif-debug',
     init($el: any) {
       containerEl = $el[0] || $el;
       if (containerEl) {
+        applyScrollStyles(containerEl);
         containerEl.addEventListener('click', (e: Event) => {
           const btn = (e.target as HTMLElement)?.closest('[data-nd]') as HTMLElement | null;
           if (!btn) return;
@@ -232,7 +257,10 @@ function registerNotifDebugTab() {
       refresh();
     },
     show() {
-      if (containerEl) containerEl.style.display = 'block';
+      if (containerEl) {
+        applyScrollStyles(containerEl);
+        containerEl.style.display = 'block';
+      }
       refresh();
       return this as any;
     },

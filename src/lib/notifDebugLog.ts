@@ -270,8 +270,17 @@ export async function collectNotifDebugSnapshot(): Promise<NotifDebugSnapshotRes
       ]);
       const ping = await querySwDebugInfo(reg);
 
+      const scopes = allRegs.map((r) => {
+        try {
+          return new URL(r.scope).pathname;
+        } catch {
+          return r.scope.slice(0, 32);
+        }
+      });
+
       swInfo = {
         regs: allRegs.length,
+        scopes,
         active: reg?.active?.state || null,
         waiting: reg?.waiting?.state || null,
         ctrl: navigator.serviceWorker.controller?.state || null,

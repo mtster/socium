@@ -306,25 +306,16 @@ export async function clearNotificationsByScope(scope: NotificationCleanupScope)
 
     for (const reg of regs) {
       if (typeof reg.getNotifications === 'function') {
-        // Query BOTH unfiltered and tag-filtered to work around WebKit Bug #258922 discrepancies
-        const [unfiltered, tagFiltered] = await Promise.all([
-          reg.getNotifications().catch(() => [] as Notification[]),
-          groupKey ? reg.getNotifications({ tag: groupKey }).catch(() => [] as Notification[]) : Promise.resolve([] as Notification[]),
-        ]);
+        const unfiltered = await reg.getNotifications().catch(() => [] as Notification[]);
+        let matching = unfiltered.filter((n) => matchesScope(n, scope));
+        let tagQCount = 0;
 
-        const seen = new Set<Notification>();
-        const matching: Notification[] = [];
-        for (const n of unfiltered) {
-          if (matchesScope(n, scope) && !seen.has(n)) {
-            seen.add(n);
-            matching.push(n);
-          }
-        }
-        for (const n of tagFiltered) {
-          if (!seen.has(n)) {
-            seen.add(n);
-            matching.push(n);
-          }
+        // Only run tag-filtered fallback if unfiltered found nothing (avoids WebKit returning fresh
+        // duplicate wrapper objects that double-count match/ok for the same notifications).
+        if (matching.length === 0 && groupKey) {
+          const tagFiltered = await reg.getNotifications({ tag: groupKey }).catch(() => [] as Notification[]);
+          tagQCount = tagFiltered.length;
+          matching = tagFiltered;
         }
 
         // Close synchronously first before any IndexedDB writes
@@ -359,7 +350,7 @@ export async function clearNotificationsByScope(scope: NotificationCleanupScope)
               sc: shortDebugId(groupKey),
               perm,
               tot: unfiltered.length,
-              tagQ: tagFiltered.length,
+              tagQ: tagQCount,
               match: matching.length,
               ok,
               fail,

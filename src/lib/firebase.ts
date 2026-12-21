@@ -57,24 +57,26 @@ let lastSwUpdateCheckAt = 0;
 export const ensureServiceWorkerRegistration = async (): Promise<ServiceWorkerRegistration | undefined> => {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return undefined;
   try {
+    const rootScope = `${window.location.origin}/`;
     const registrations = await navigator.serviceWorker.getRegistrations();
+    const staleUnregisters: Promise<boolean>[] = [];
     for (const r of registrations) {
       const scriptUrl = r.active?.scriptURL || r.waiting?.scriptURL || r.installing?.scriptURL || '';
-      if (scriptUrl && !scriptUrl.includes('firebase-messaging-sw.js')) {
-        r.unregister().catch(() => {});
+      const isRootFirebaseSw = scriptUrl.includes('firebase-messaging-sw.js') && r.scope === rootScope;
+      if (!isRootFirebaseSw) {
+        staleUnregisters.push(r.unregister().catch(() => false));
       }
     }
+    if (staleUnregisters.length > 0) {
+      await Promise.all(staleUnregisters);
+    }
 
-    const rootScope = `${window.location.origin}/`;
     let reg = registrations.find((r) => {
       const scriptUrl = r.active?.scriptURL || r.waiting?.scriptURL || r.installing?.scriptURL || '';
       return scriptUrl.includes('firebase-messaging-sw.js') && r.scope === rootScope;
-    }) || registrations.find((r) => {
-      const scriptUrl = r.active?.scriptURL || r.waiting?.scriptURL || r.installing?.scriptURL || '';
-      return scriptUrl.includes('firebase-messaging-sw.js');
     });
 
-    if (!reg || reg.scope !== rootScope) {
+    if (!reg) {
       reg = await navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' });
     }
 
