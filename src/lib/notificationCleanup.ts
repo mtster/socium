@@ -1,3 +1,5 @@
+import { appendNotifDebugLog, summarizeNotification } from './notifDebugLog';
+
 export type NotificationCleanupScope =
   | { kind: 'call'; callId: string }
   | { kind: 'group'; groupChatId: string }
@@ -268,31 +270,75 @@ function matchesScope(notification: Notification, scope: NotificationCleanupScop
 export async function clearNotificationsByScope(scope: NotificationCleanupScope): Promise<void> {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
 
+  const groupKey = scopeToGroupKey(scope);
+  const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+
   try {
     const reg = await navigator.serviceWorker.getRegistration();
+    appendNotifDebugLog('client.cleanup.start', {
+      scope,
+      groupKey,
+      permission: perm,
+      hasReg: Boolean(reg),
+      regActiveState: reg?.active?.state || null,
+      regWaitingState: reg?.waiting?.state || null,
+      controllerState: navigator.serviceWorker.controller?.state || null,
+    });
     if (!reg) return;
 
-    const groupKey = scopeToGroupKey(scope);
     const targets = new Set<ServiceWorker>();
     if (reg.active) targets.add(reg.active);
     if (navigator.serviceWorker.controller) targets.add(navigator.serviceWorker.controller);
     targets.forEach((worker) => {
       try {
         worker.postMessage({ type: 'CLEAR_NOTIFICATIONS', scope, groupKey });
-      } catch {}
+      } catch (err: any) {
+        appendNotifDebugLog('client.cleanup.postMessage.err', { err: err?.message || String(err) });
+      }
     });
 
     if (typeof reg.getNotifications === 'function') {
       const all = await reg.getNotifications();
       const matching = all.filter((n) => matchesScope(n, scope));
+      appendNotifDebugLog('client.cleanup.before', {
+        scope,
+        groupKey,
+        totalCount: all.length,
+        matchedCount: matching.length,
+        all: all.map(summarizeNotification),
+      });
+
+      const closeResults: any[] = [];
       for (const n of matching) {
         try {
-          n.close();
-        } catch {}
+          const ret = n.close() as unknown;
+          closeResults.push({ tag: n.tag || '', ok: true, returnedPromise: Boolean(ret && typeof (ret as any).then === 'function') });
+        } catch (err: any) {
+          closeResults.push({ tag: n.tag || '', ok: false, err: err?.message || String(err) });
+        }
       }
+      if (matching.length > 0) {
+        appendNotifDebugLog('client.cleanup.close', closeResults);
+      }
+
+      setTimeout(async () => {
+        try {
+          const after = await reg.getNotifications();
+          appendNotifDebugLog('client.cleanup.after_150ms', {
+            scope,
+            groupKey,
+            totalCount: after.length,
+            remainingTags: after.map((n) => n.tag || ''),
+          });
+        } catch (err: any) {
+          appendNotifDebugLog('client.cleanup.after_150ms.err', { err: err?.message || String(err) });
+        }
+      }, 150);
+    } else {
+      appendNotifDebugLog('client.cleanup.no_getNotifications', { scope });
     }
-  } catch {
-    // Ignore on browsers/contexts where notification inspection is unavailable
+  } catch (err: any) {
+    appendNotifDebugLog('client.cleanup.err', { scope, err: err?.message || String(err) });
   }
 }
 

@@ -15,12 +15,120 @@ firebase.initializeApp({
   appId: "1:43198571088:web:97d0170b52ea90af146755"
 });
 
-self.addEventListener('install', function() {
+const SW_VERSION = '280.1';
+const DEBUG_DB_NAME = 'socium-notif-debug';
+const DEBUG_STORE_NAME = 'logs';
+const DEBUG_MAX_ENTRIES = 120;
+
+function safeDebugClone(val) {
+  try { return JSON.parse(JSON.stringify(val)); } catch (_) { return String(val); }
+}
+
+function openDebugDbSw() {
+  return new Promise(function(resolve) {
+    try {
+      if (typeof indexedDB === 'undefined') { resolve(null); return; }
+      const req = indexedDB.open(DEBUG_DB_NAME, 1);
+      req.onupgradeneeded = function(ev) {
+        const db = ev.target.result;
+        if (!db.objectStoreNames.contains(DEBUG_STORE_NAME)) {
+          db.createObjectStore(DEBUG_STORE_NAME, { keyPath: 'id', autoIncrement: true });
+        }
+      };
+      req.onsuccess = function(ev) { resolve(ev.target.result); };
+      req.onerror = function() { resolve(null); };
+      setTimeout(function() { resolve(null); }, 250);
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+function swDebugLog(ev, data) {
+  const entry = {
+    ts: new Date().toISOString(),
+    src: 'sw',
+    ev: ev,
+    data: data !== undefined ? safeDebugClone(data) : undefined
+  };
+  try { console.log('[NOTIF-DBG][sw ' + SW_VERSION + '] ' + ev, data || ''); } catch (_) {}
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('socium-notif-debug');
+      ch.postMessage(entry);
+      ch.close();
+    }
+  } catch (_) {}
+  return openDebugDbSw().then(function(db) {
+    if (!db) return;
+    return new Promise(function(resolve) {
+      let settled = false;
+      function done() { if (!settled) { settled = true; resolve(); } }
+      setTimeout(done, 300);
+      try {
+        const tx = db.transaction(DEBUG_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(DEBUG_STORE_NAME);
+        store.add(entry);
+        const countReq = store.count();
+        countReq.onsuccess = function() {
+          const excess = countReq.result - DEBUG_MAX_ENTRIES;
+          if (excess > 0) {
+            const curReq = store.openCursor();
+            let removed = 0;
+            curReq.onsuccess = function() {
+              const cursor = curReq.result;
+              if (cursor && removed < excess) {
+                cursor.delete();
+                removed++;
+                cursor.continue();
+              }
+            };
+          }
+        };
+        tx.oncomplete = function() { try { db.close(); } catch (_) {} done(); };
+        tx.onerror = function() { try { db.close(); } catch (_) {} done(); };
+      } catch (_) {
+        try { db.close(); } catch (__) {}
+        done();
+      }
+    });
+  }).catch(function() {});
+}
+
+function summarizeNotifSw(n) {
+  const d = (n && n.data && typeof n.data === 'object') ? n.data : null;
+  return {
+    tag: (n && n.tag) || '',
+    title: (n && n.title) || '',
+    body: (n && n.body) || '',
+    timestamp: (n && n.timestamp) || null,
+    data: d ? {
+      type: d.type || '',
+      category: d.category || '',
+      groupKey: d.groupKey || '',
+      cleanupKey: d.cleanupKey || '',
+      senderId: d.senderId || '',
+      groupChatId: d.groupChatId || '',
+      chatId: d.chatId || '',
+      postId: d.postId || '',
+      activityId: d.activityId || '',
+      requesterId: d.requesterId || '',
+      callId: d.callId || '',
+      url: d.url || ''
+    } : null
+  };
+}
+
+self.addEventListener('install', function(event) {
   self.skipWaiting();
+  event.waitUntil(swDebugLog('sw.install', { version: SW_VERSION }));
 });
 
 self.addEventListener('activate', function(event) {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(Promise.all([
+    self.clients.claim(),
+    swDebugLog('sw.activate', { version: SW_VERSION })
+  ]));
 });
 
 function cleanRouteId(val) {
@@ -375,9 +483,9 @@ function scopeToTag(scope) {
   return '';
 }
 
-function closeNotificationsByScope(scope) {
+function closeNotificationsByScope(scope, reason) {
   if (!scope || !self.registration || !self.registration.getNotifications) {
-    return Promise.resolve();
+    return swDebugLog('sw.cleanup.skip', { reason: reason || 'unknown', scope: scope, hasGetNotifications: Boolean(self.registration && self.registration.getNotifications) });
   }
   // Deliberately call getNotifications() with NO tag filter to catch stacked duplicates (WebKit Bug #258922)
   return self.registration.getNotifications()
@@ -385,11 +493,42 @@ function closeNotificationsByScope(scope) {
       const matching = list.filter(function(n) {
         return notificationMatchesScope(n, scope);
       });
-      return Promise.all(matching.map(function(n) {
-        try { return n.close(); } catch (_) { return undefined; }
-      }));
+      const beforeLog = swDebugLog('sw.cleanup.before', {
+        reason: reason || 'unknown',
+        version: SW_VERSION,
+        scope: scope,
+        totalCount: list.length,
+        matchedCount: matching.length,
+        all: list.map(summarizeNotifSw)
+      });
+
+      const closeResults = [];
+      const closePromises = matching.map(function(n) {
+        try {
+          const ret = n.close();
+          closeResults.push({ tag: n.tag || '', ok: true, returnedPromise: Boolean(ret && typeof ret.then === 'function') });
+          return ret;
+        } catch (err) {
+          closeResults.push({ tag: n.tag || '', ok: false, err: (err && err.message) || String(err) });
+          return undefined;
+        }
+      });
+
+      return Promise.all([beforeLog, Promise.all(closePromises)]).then(function() {
+        return swDebugLog('sw.cleanup.close', { reason: reason || 'unknown', results: closeResults });
+      }).then(function() {
+        return self.registration.getNotifications().then(function(afterList) {
+          return swDebugLog('sw.cleanup.after', {
+            reason: reason || 'unknown',
+            totalCount: afterList.length,
+            remainingTags: afterList.map(function(n) { return n.tag || ''; })
+          });
+        }).catch(function() {});
+      });
     })
-    .catch(function() {});
+    .catch(function(err) {
+      return swDebugLog('sw.cleanup.err', { reason: reason || 'unknown', err: (err && err.message) || String(err) });
+    });
 }
 
 function closeNotificationsByTag(tag) {
@@ -410,8 +549,25 @@ function closeNotificationsByTag(tag) {
 self.addEventListener('message', function(event) {
   const msg = event && event.data;
   if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'GET_SW_DEBUG_INFO') {
+    const info = {
+      version: SW_VERSION,
+      time: new Date().toISOString(),
+      permission: (typeof Notification !== 'undefined' && Notification.permission) || 'unknown',
+      hasGetNotifications: Boolean(self.registration && self.registration.getNotifications)
+    };
+    if (event.ports && event.ports[0]) {
+      try { event.ports[0].postMessage(info); } catch (_) {}
+    }
+    return;
+  }
   if (msg.type === 'CLEAR_NOTIFICATIONS' && msg.scope) {
-    event.waitUntil(closeNotificationsByScope(msg.scope));
+    event.waitUntil(
+      Promise.all([
+        swDebugLog('sw.message.CLEAR_NOTIFICATIONS', { version: SW_VERSION, scope: msg.scope, groupKey: msg.groupKey || '' }),
+        closeNotificationsByScope(msg.scope, 'message')
+      ])
+    );
   }
 });
 
@@ -647,7 +803,28 @@ self.addEventListener('push', function(event) {
     }
   };
 
-  const showPromise = self.registration.showNotification(title, showOptions);
+  const pushLogPromise = swDebugLog('sw.push.received', {
+    version: SW_VERSION,
+    isDeclarativePush: Boolean(isDeclarativePush),
+    mutable: raw && raw.mutable,
+    rawKeys: raw && typeof raw === 'object' ? Object.keys(raw) : [],
+    title: title,
+    body: body,
+    rawTag: rawTag || '',
+    canonicalTag: canonicalTag || '',
+    canonicalGroupKey: canonicalGroupKey || '',
+    inferredType: inferredType,
+    scopeInfo: scopeInfo,
+    ios: ios
+  });
+
+  const showPromise = self.registration.showNotification(title, showOptions)
+    .then(function() {
+      return swDebugLog('sw.push.showNotification.ok', { tag: canonicalTag || '', groupKey: canonicalGroupKey || '' });
+    })
+    .catch(function(err) {
+      return swDebugLog('sw.push.showNotification.err', { err: (err && err.message) || String(err) });
+    });
 
   const badgePromise = isIncomingCall
     ? Promise.resolve()
@@ -671,7 +848,7 @@ self.addEventListener('push', function(event) {
         });
       }).catch(function() {});
 
-  event.waitUntil(Promise.all([showPromise, badgePromise]));
+  event.waitUntil(Promise.all([pushLogPromise, showPromise, badgePromise]));
 });
 
 self.addEventListener('notificationclick', function(event) {
@@ -792,15 +969,29 @@ self.addEventListener('notificationclick', function(event) {
     timestamp: Date.now()
   };
 
-  // Sweep all stale banners belonging to the clicked scope (e.g., all 7 DMs from User A,
-  // or all feed notifications, or all messages in Group G) without touching unrelated threads.
+  // Sweep all stale banners belonging to the clicked scope without touching unrelated threads.
   const clickedScope = deriveNotificationScope(meta, dataNode, event.notification.tag);
-  const cleanupPromise = clickedScope ? closeNotificationsByScope(clickedScope) : Promise.resolve();
+  const clickLogPromise = swDebugLog('sw.notificationclick.start', {
+    version: SW_VERSION,
+    action: event.action || '',
+    tapped: summarizeNotifSw(event.notification),
+    derivedScope: clickedScope
+  });
+  const cleanupPromise = clickedScope ? closeNotificationsByScope(clickedScope, 'notificationclick') : Promise.resolve();
 
-  // Start storage persistence and stale cleanup immediately in parallel WITHOUT blocking matchAll/openWindow!
+  // Start storage persistence immediately in parallel
   const persistPromise = persistNotificationRoute(routeData);
 
-  const clientActionPromise = clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async function(windowClients) {
+  // Wait up to 350ms for cleanup sweep BEFORE focusing/opening window so iOS doesn't suspend SW mid-sweep,
+  // while still failing open quickly so navigation is never delayed.
+  const cleanupBeforeNav = Promise.race([
+    cleanupPromise,
+    new Promise(function(resolve) { setTimeout(resolve, 350); })
+  ]);
+
+  const clientActionPromise = cleanupBeforeNav.then(function() {
+    return clients.matchAll({ type: 'window', includeUncontrolled: true });
+  }).then(async function(windowClients) {
     const sameOrigin = windowClients.filter(function(c) {
       try { return new URL(c.url).origin === self.location.origin; } catch (_) { return true; }
     });
@@ -808,6 +999,14 @@ self.addEventListener('notificationclick', function(event) {
       sameOrigin.find(function(c) { return c.focused; }) ||
       sameOrigin.find(function(c) { return c.visibilityState === 'visible'; }) ||
       sameOrigin[0];
+
+    await swDebugLog('sw.notificationclick.clients', {
+      totalClients: windowClients.length,
+      sameOriginCount: sameOrigin.length,
+      hasTarget: Boolean(targetClient),
+      targetUrl: targetClient ? targetClient.url : null,
+      routeUrl: routeData.url
+    });
 
     if (!targetClient) {
       if (clients.openWindow) {
@@ -821,6 +1020,7 @@ self.addEventListener('notificationclick', function(event) {
     }
 
     const acked = await sendMessageWithAck(targetClient, routeData, 350);
+    await swDebugLog('sw.notificationclick.routed', { acked: acked, routeUrl: routeData.url });
     if (!acked) {
       if ('navigate' in targetClient) {
         await targetClient.navigate(routeData.url).catch(function() {
@@ -832,5 +1032,5 @@ self.addEventListener('notificationclick', function(event) {
     }
   });
 
-  event.waitUntil(Promise.all([persistPromise, cleanupPromise, clientActionPromise]));
+  event.waitUntil(Promise.all([clickLogPromise, persistPromise, cleanupPromise, clientActionPromise]));
 });
