@@ -42,6 +42,11 @@ export function usePushNotifications(userId: string | undefined) {
       return;
     }
 
+    // Proactively ensure the latest firebase-messaging-sw.js is registered & updated on boot
+    import('../lib/firebase')
+      .then((m) => m.ensureServiceWorkerRegistration())
+      .catch(() => {});
+
     const permission = typeof window !== 'undefined' && 'Notification' in window
       ? Notification.permission
       : 'default';

@@ -158,6 +158,10 @@ export default {
              if (shouldSendNotification) {
                   const title = `${sender_name || 'Someone'} in ${group_name || 'Group'}`;
 
+                  const groupIdStr = String(group_chat_id || 'unknown');
+                  const collapseTag = `group_${groupIdStr}`.slice(0, 64);
+                  const webpushTopic = `g_${groupIdStr.replace(/[^A-Za-z0-9]/g, '').slice(0, 30)}`;
+
                   // Loop over each token for this user
                   const tokenOperations = recipient.tokens.map(async (token) => {
                     const messageBody = {
@@ -168,11 +172,27 @@ export default {
                           body: bodyText
                         },
                         webpush: {
+                          headers: {
+                            Urgency: 'high',
+                            Topic: webpushTopic
+                          },
+                          notification: {
+                            tag: collapseTag,
+                            renotify: true
+                          },
                           fcm_options: {
                             link: `/?chatId=${group_chat_id}`
                           }
                         },
+                        android: {
+                          priority: 'high',
+                          collapseKey: collapseTag
+                        },
                         apns: {
+                          headers: {
+                            'apns-collapse-id': collapseTag,
+                            'apns-priority': '10'
+                          },
                           payload: {
                             aps: {
                               // We omit badge because different recipients have different badges.
@@ -182,6 +202,9 @@ export default {
                           }
                         },
                         data: {
+                          type: 'group',
+                          category: 'group',
+                          cleanupKey: `group:${groupIdStr}`,
                           title: title,
                           body: bodyText,
                           url: `/?chatId=${group_chat_id}`,

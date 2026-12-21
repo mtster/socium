@@ -184,11 +184,14 @@ export async function clearNotificationsByScope(scope: NotificationCleanupScope)
     const reg = await navigator.serviceWorker.ready;
     if (!reg) return;
 
-    if (reg.active) {
+    const targets = new Set<ServiceWorker>();
+    if (reg.active) targets.add(reg.active);
+    if (navigator.serviceWorker.controller) targets.add(navigator.serviceWorker.controller);
+    targets.forEach((worker) => {
       try {
-        reg.active.postMessage({ type: 'CLEAR_NOTIFICATIONS', scope });
+        worker.postMessage({ type: 'CLEAR_NOTIFICATIONS', scope });
       } catch {}
-    }
+    });
 
     if (typeof reg.getNotifications === 'function') {
       const all = await reg.getNotifications();

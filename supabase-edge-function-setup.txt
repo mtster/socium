@@ -161,7 +161,11 @@ serve(async (req) => {
       }
     }
 
-    const collapseTag = message.id ? String(message.id) : `msg-${message.sender_id}`;
+    // Use deterministic per-sender collapse identifiers (never per-message UUIDs) so iOS/APNs
+    // replaces previous unread banners from the same sender instead of leaving stale duplicates.
+    const senderIdStr = String(message.sender_id || 'unknown');
+    const collapseTag = `dm_${senderIdStr}`.slice(0, 64);
+    const webpushTopic = `dm_${senderIdStr.replace(/[^A-Za-z0-9]/g, '').slice(0, 29)}`;
 
     let sentCount = 0;
     let failedCount = 0;
@@ -178,7 +182,8 @@ serve(async (req) => {
         },
         webpush: {
           headers: {
-            Urgency: 'high'
+            Urgency: 'high',
+            Topic: webpushTopic
           },
           notification: {
             tag: collapseTag,
@@ -205,6 +210,9 @@ serve(async (req) => {
           }
         },
         data: {
+          type: 'chat',
+          category: 'dm',
+          cleanupKey: `dm:${senderIdStr}`,
           title: senderName,
           body: bodyText,
           url: `/?chatId=${message.sender_id}`,

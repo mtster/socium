@@ -30,42 +30,134 @@ function cleanRouteId(val) {
   return str;
 }
 
-function savePendingRouteToIdb(routeData) {
+function openNotifDb() {
   return new Promise(function(resolve) {
     try {
       if (typeof indexedDB === 'undefined') {
-        resolve();
+        resolve(null);
         return;
       }
-      const req = indexedDB.open('socium-notif-db', 1);
+      const req = indexedDB.open('socium-notif-db', 2);
       req.onupgradeneeded = function(ev) {
         const db = ev.target.result;
         if (!db.objectStoreNames.contains('routes')) {
           db.createObjectStore('routes');
         }
-      };
-      req.onsuccess = function(ev) {
-        try {
-          const db = ev.target.result;
-          const tx = db.transaction('routes', 'readwrite');
-          tx.objectStore('routes').put(routeData, 'target-route');
-          tx.oncomplete = function() {
-            try { db.close(); } catch (_) {}
-            resolve();
-          };
-          tx.onerror = function() {
-            try { db.close(); } catch (_) {}
-            resolve();
-          };
-        } catch (_) {
-          resolve();
+        if (!db.objectStoreNames.contains('counts')) {
+          db.createObjectStore('counts');
         }
       };
-      req.onerror = function() { resolve(); };
-      setTimeout(resolve, 600);
+      req.onsuccess = function(ev) {
+        resolve(ev.target.result);
+      };
+      req.onerror = function() { resolve(null); };
+      setTimeout(function() { resolve(null); }, 250);
     } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+function savePendingRouteToIdb(routeData) {
+  return new Promise(function(resolve) {
+    openNotifDb().then(function(db) {
+      if (!db) {
+        resolve();
+        return;
+      }
+      try {
+        const tx = db.transaction('routes', 'readwrite');
+        tx.objectStore('routes').put(routeData, 'target-route');
+        tx.oncomplete = function() {
+          try { db.close(); } catch (_) {}
+          resolve();
+        };
+        tx.onerror = function() {
+          try { db.close(); } catch (_) {}
+          resolve();
+        };
+      } catch (_) {
+        try { db.close(); } catch (__) {}
+        resolve();
+      }
+    });
+    setTimeout(resolve, 600);
+  });
+}
+
+function incrementScopeCount(cleanupKey) {
+  if (!cleanupKey) return Promise.resolve(1);
+  return new Promise(function(resolve) {
+    let settled = false;
+    function finish(val) {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    }
+    // Fail open quickly so showNotification() is never delayed on iOS WebKit
+    setTimeout(function() { finish(1); }, 200);
+    openNotifDb().then(function(db) {
+      if (!db) {
+        finish(1);
+        return;
+      }
+      try {
+        const tx = db.transaction('counts', 'readwrite');
+        const store = tx.objectStore('counts');
+        const getReq = store.get(cleanupKey);
+        let nextCount = 1;
+        getReq.onsuccess = function() {
+          const prev = Number(getReq.result) || 0;
+          nextCount = prev + 1;
+          try { store.put(nextCount, cleanupKey); } catch (_) {}
+        };
+        tx.oncomplete = function() {
+          try { db.close(); } catch (_) {}
+          finish(nextCount);
+        };
+        tx.onerror = function() {
+          try { db.close(); } catch (_) {}
+          finish(1);
+        };
+      } catch (_) {
+        try { db.close(); } catch (__) {}
+        finish(1);
+      }
+    });
+  });
+}
+
+function resetScopeCount(cleanupKey) {
+  if (!cleanupKey) return Promise.resolve();
+  return new Promise(function(resolve) {
+    let settled = false;
+    function finish() {
+      if (settled) return;
+      settled = true;
       resolve();
     }
+    setTimeout(finish, 250);
+    openNotifDb().then(function(db) {
+      if (!db) {
+        finish();
+        return;
+      }
+      try {
+        const tx = db.transaction('counts', 'readwrite');
+        tx.objectStore('counts').delete(cleanupKey);
+        tx.oncomplete = function() {
+          try { db.close(); } catch (_) {}
+          finish();
+        };
+        tx.onerror = function() {
+          try { db.close(); } catch (_) {}
+          finish();
+        };
+      } catch (_) {
+        try { db.close(); } catch (__) {}
+        finish();
+      }
+    });
   });
 }
 
@@ -261,12 +353,37 @@ function notificationMatchesScope(notification, scope) {
   return false;
 }
 
+function scopeToCleanupKey(scope) {
+  if (!scope || !scope.kind) return '';
+  if (scope.cleanupKey) return scope.cleanupKey;
+  if (scope.kind === 'call' && scope.callId) return 'call:' + scope.callId;
+  if (scope.kind === 'group' && scope.groupChatId) return 'group:' + scope.groupChatId;
+  if (scope.kind === 'dm' && scope.peerId) return 'dm:' + scope.peerId;
+  if (scope.kind === 'feed') return 'feed';
+  if (scope.kind === 'request') return 'request';
+  return '';
+}
+
+function scopeToTag(scope) {
+  if (!scope || !scope.kind) return '';
+  if (scope.kind === 'call' && scope.callId) return ('call_' + scope.callId).slice(0, 64);
+  if (scope.kind === 'group' && scope.groupChatId) return ('group_' + scope.groupChatId).slice(0, 64);
+  if (scope.kind === 'dm' && scope.peerId) return ('dm_' + scope.peerId).slice(0, 64);
+  if (scope.kind === 'feed') return 'feed';
+  if (scope.kind === 'request') return 'request';
+  return '';
+}
+
 function closeNotificationsByScope(scope) {
-  if (!scope || !self.registration || !self.registration.getNotifications) {
-    return Promise.resolve();
+  if (!scope) return Promise.resolve();
+  const cleanupKey = scopeToCleanupKey(scope);
+  const resetPromise = cleanupKey ? resetScopeCount(cleanupKey) : Promise.resolve();
+
+  if (!self.registration || !self.registration.getNotifications) {
+    return resetPromise;
   }
-  // Deliberately call getNotifications() with NO tag filter for iOS WebKit compatibility
-  return self.registration.getNotifications()
+  // Deliberately call getNotifications() with NO tag filter for cross-browser compatibility
+  const closePromise = self.registration.getNotifications()
     .then(function(list) {
       list.forEach(function(n) {
         if (notificationMatchesScope(n, scope)) {
@@ -275,6 +392,8 @@ function closeNotificationsByScope(scope) {
       });
     })
     .catch(function() {});
+
+  return Promise.all([resetPromise, closePromise]);
 }
 
 function closeNotificationsByTag(tag) {
@@ -297,6 +416,16 @@ self.addEventListener('message', function(event) {
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'CLEAR_NOTIFICATIONS' && msg.scope) {
     event.waitUntil(closeNotificationsByScope(msg.scope));
+  }
+});
+
+self.addEventListener('notificationclose', function(event) {
+  const dataNode = (event.notification && event.notification.data) || {};
+  const meta = extractRouteMetadata(dataNode, '/');
+  const scope = deriveNotificationScope(meta, dataNode, event.notification && event.notification.tag);
+  const cleanupKey = scopeToCleanupKey(scope);
+  if (cleanupKey) {
+    event.waitUntil(resetScopeCount(cleanupKey));
   }
 });
 
@@ -455,12 +584,7 @@ self.addEventListener('push', function(event) {
     (isIncomingCall ? 'Incoming Call' : 'Socium');
 
   const body = notifBlock.body || dataBlock.body || '';
-  const tag = webpushNotif.tag || dataBlock.tag || (isIncomingCall ? 'call_' + routeMeta.callId : undefined);
-  const renotify = typeof webpushNotif.renotify === 'boolean'
-    ? webpushNotif.renotify
-    : typeof notifBlock.renotify === 'boolean'
-      ? notifBlock.renotify
-      : Boolean(tag);
+  const rawTag = webpushNotif.tag || dataBlock.tag || (isIncomingCall ? 'call_' + routeMeta.callId : undefined);
 
   const inferredType =
     dataBlock.type ||
@@ -473,36 +597,13 @@ self.addEventListener('push', function(event) {
           : (routeMeta.tab === 'profile' || routeMeta.requesterId)
             ? 'request'
             : 'chat');
-  const scopeInfo = deriveNotificationScope(routeMeta, { ...dataBlock, type: inferredType }, tag);
+  const scopeInfo = deriveNotificationScope(routeMeta, { ...dataBlock, type: inferredType }, rawTag);
 
-  const showOptions = {
-    body: body,
-    icon: webpushNotif.icon || notifBlock.icon || '/icon-192.png',
-    badge: '/icon-192.png',
-    ...(tag ? { tag: tag, renotify: renotify } : {}),
-    ...(isIncomingCall ? {
-      requireInteraction: true,
-      vibrate: [500, 200, 500],
-      actions: [
-        { action: 'answer', title: 'Answer' },
-        { action: 'decline', title: 'Decline' }
-      ]
-    } : {}),
-    data: {
-      type: inferredType,
-      category: scopeInfo ? scopeInfo.category : '',
-      cleanupKey: scopeInfo ? scopeInfo.cleanupKey : '',
-      callId: routeMeta.callId,
-      activityId: routeMeta.activityId,
-      groupChatId: routeMeta.groupChatId,
-      chatId: routeMeta.chatId,
-      senderId: routeMeta.senderId,
-      tab: routeMeta.tab,
-      requesterId: routeMeta.requesterId,
-      titleHint: title,
-      url: routeMeta.url
-    }
-  };
+  // Override per-message UUID tags with a deterministic per-scope tag so iOS/Android/Desktop
+  // collapse notifications per sender, per group, for feed, and for requests instead of leaving
+  // stale duplicate banners in Notification Center (iOS WebKit Bug 280766 breaks .close()).
+  const canonicalTag = scopeToTag(scopeInfo) || rawTag;
+  const effectiveRenotify = Boolean(canonicalTag);
 
   let payloadBadge = null;
   const badgeStr = dataBlock.badge ?? notifBlock.badge;
@@ -511,7 +612,59 @@ self.addEventListener('push', function(event) {
     if (!Number.isNaN(parsed)) payloadBadge = parsed;
   }
 
-  const showPromise = self.registration.showNotification(title, showOptions);
+  const countPromise = (!isIncomingCall && scopeInfo && scopeInfo.cleanupKey)
+    ? incrementScopeCount(scopeInfo.cleanupKey)
+    : Promise.resolve(1);
+
+  const showPromise = countPromise.then(function(unreadCount) {
+    let displayTitle = title;
+    let displayBody = body;
+
+    if (!isIncomingCall && unreadCount > 1 && scopeInfo) {
+      if (scopeInfo.kind === 'dm') {
+        displayBody = unreadCount + ' new messages · ' + (body || 'New message');
+      } else if (scopeInfo.kind === 'group') {
+        displayBody = unreadCount + ' new messages · ' + (body || 'New message');
+      } else if (scopeInfo.kind === 'feed') {
+        displayTitle = 'Socium';
+        displayBody = unreadCount + ' new updates · ' + title + (body ? ' ' + body : '');
+      } else if (scopeInfo.kind === 'request') {
+        displayTitle = 'Connection Requests';
+        displayBody = unreadCount + ' pending requests' + (body ? ' · ' + body : '');
+      }
+    }
+
+    const showOptions = {
+      body: displayBody,
+      icon: webpushNotif.icon || notifBlock.icon || '/icon-192.png',
+      badge: '/icon-192.png',
+      ...(canonicalTag ? { tag: canonicalTag, renotify: effectiveRenotify } : {}),
+      ...(isIncomingCall ? {
+        requireInteraction: true,
+        vibrate: [500, 200, 500],
+        actions: [
+          { action: 'answer', title: 'Answer' },
+          { action: 'decline', title: 'Decline' }
+        ]
+      } : {}),
+      data: {
+        type: inferredType,
+        category: scopeInfo ? scopeInfo.category : '',
+        cleanupKey: scopeInfo ? scopeInfo.cleanupKey : '',
+        callId: routeMeta.callId,
+        activityId: routeMeta.activityId,
+        groupChatId: routeMeta.groupChatId,
+        chatId: routeMeta.chatId,
+        senderId: routeMeta.senderId,
+        tab: routeMeta.tab,
+        requesterId: routeMeta.requesterId,
+        titleHint: title,
+        url: routeMeta.url
+      }
+    };
+
+    return self.registration.showNotification(displayTitle, showOptions);
+  });
 
   const badgePromise = isIncomingCall
     ? Promise.resolve()

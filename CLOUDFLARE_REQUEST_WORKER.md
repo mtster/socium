@@ -196,7 +196,35 @@ export default {
                 title: 'Connection Request',
                 body: `${sender_name || 'Someone'} wants to connect with you`
               },
+              webpush: {
+                headers: {
+                  Urgency: 'high',
+                  Topic: 'request'
+                },
+                notification: {
+                  tag: 'request',
+                  renotify: true
+                }
+              },
+              android: {
+                priority: 'high',
+                collapseKey: 'request'
+              },
+              apns: {
+                headers: {
+                  'apns-collapse-id': 'request',
+                  'apns-priority': '10'
+                },
+                payload: {
+                  aps: {
+                    sound: 'default'
+                  }
+                }
+              },
               data: {
+                type: 'request',
+                category: 'request',
+                cleanupKey: 'request',
                 title: 'Connection Request',
                 body: `${sender_name || 'Someone'} wants to connect with you`,
                 url: '/?tab=profile',

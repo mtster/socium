@@ -433,17 +433,51 @@ async function sendFCMMessages(env, tokens, title, body, url, badge, accessToken
   const uniqueTokens = Array.from(new Set(tokens));
   
   for (const tokenTarget of uniqueTokens) {
+    let activityId = '';
+    try {
+      const parsed = new URL(url, 'https://sociumx.vercel.app');
+      activityId = parsed.searchParams.get('activity_id') || '';
+    } catch {}
+
     const payload = {
       message: {
         token: tokenTarget,
         notification: { title, body },
-        data: { url, badge: String(badge) },
+        data: {
+          type: 'activity',
+          category: 'feed',
+          cleanupKey: 'feed',
+          activityId,
+          url,
+          badge: String(badge)
+        },
         webpush: {
-          headers: { Urgency: 'high' },
+          headers: {
+            Urgency: 'high',
+            Topic: 'feed'
+          },
           notification: {
-            badge: '/logo.png',
-            icon: '/logo.png',
+            badge: '/icon-192.png',
+            icon: '/icon-192.png',
+            tag: 'feed',
+            renotify: true,
             click_action: url
+          }
+        },
+        android: {
+          priority: 'high',
+          collapseKey: 'feed'
+        },
+        apns: {
+          headers: {
+            'apns-collapse-id': 'feed',
+            'apns-priority': '10'
+          },
+          payload: {
+            aps: {
+              badge: Number(badge) || 0,
+              sound: 'default'
+            }
           }
         }
       }
