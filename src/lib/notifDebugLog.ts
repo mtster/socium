@@ -8,8 +8,38 @@ export interface NotifDebugEntry {
 
 const DB_NAME = 'socium-notif-debug';
 const STORE_NAME = 'logs';
-const MAX_ENTRIES = 120;
+const MAX_ENTRIES = 30;
+const MAX_DATA_CHARS = 400;
 const CHANNEL_NAME = 'socium-notif-debug';
+
+export function shortDebugId(str: unknown): string {
+  if (str === null || str === undefined) return '';
+  const s = String(str).trim();
+  if (!s) return '';
+  return s.replace(/([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '$1').slice(0, 32);
+}
+
+export function summarizeTagCounts(list: Notification[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const n of list) {
+    const key = shortDebugId(n.tag) || '(none)';
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  return counts;
+}
+
+function compactUserAgent(): string {
+  if (typeof navigator === 'undefined') return '';
+  const ua = navigator.userAgent || '';
+  const iosMatch = ua.match(/OS (\d+[_\d]*)/);
+  const isIOS = /iP(ad|hone|od)/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isIOS) return `iOS ${iosMatch ? iosMatch[1].replace(/_/g, '.') : '?'}`;
+  if (/Android/i.test(ua)) {
+    const m = ua.match(/Android (\d+(?:\.\d+)?)/);
+    return `Android ${m ? m[1] : '?'}`;
+  }
+  return ua.slice(0, 48);
+}
 
 function openDebugDb(): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
@@ -36,9 +66,13 @@ function openDebugDb(): Promise<IDBDatabase | null> {
 
 function safeClone(val: any): any {
   try {
-    return JSON.parse(JSON.stringify(val));
+    const str = JSON.stringify(val);
+    if (str && str.length > MAX_DATA_CHARS) {
+      return { _trunc: true, s: str.slice(0, MAX_DATA_CHARS) };
+    }
+    return JSON.parse(str);
   } catch {
-    return String(val);
+    return String(val).slice(0, MAX_DATA_CHARS);
   }
 }
 
@@ -176,26 +210,18 @@ export function subscribeNotifDebugLogs(onEntry: (entry: NotifDebugEntry) => voi
 
 export function summarizeNotification(n: Notification) {
   const d = (n.data && typeof n.data === 'object') ? (n.data as Record<string, any>) : null;
-  return {
-    tag: n.tag || '',
-    title: n.title || '',
-    body: n.body || '',
-    timestamp: (n as any).timestamp || null,
-    data: d ? {
-      type: d.type ?? '',
-      category: d.category ?? '',
-      groupKey: d.groupKey ?? '',
-      cleanupKey: d.cleanupKey ?? '',
-      senderId: d.senderId ?? '',
-      groupChatId: d.groupChatId ?? '',
-      chatId: d.chatId ?? '',
-      postId: d.postId ?? '',
-      activityId: d.activityId ?? '',
-      requesterId: d.requesterId ?? '',
-      callId: d.callId ?? '',
-      url: d.url ?? '',
-    } : null,
+  const out: Record<string, any> = {
+    tag: shortDebugId(n.tag),
   };
+  if (d) {
+    const type = d.category || d.type;
+    if (type) out.t = String(type).slice(0, 16);
+    const gk = d.groupKey || d.cleanupKey;
+    if (gk) out.gk = shortDebugId(gk);
+  } else {
+    out.noData = true;
+  }
+  return out;
 }
 
 export async function querySwDebugInfo(reg?: ServiceWorkerRegistration): Promise<any> {
@@ -219,7 +245,12 @@ export async function querySwDebugInfo(reg?: ServiceWorkerRegistration): Promise
   });
 }
 
-export async function collectNotifDebugSnapshot() {
+export interface NotifDebugSnapshotResult {
+  snapshot: Record<string, any>;
+  topNotification: { tag: string; data: Record<string, any> | null } | null;
+}
+
+export async function collectNotifDebugSnapshot(): Promise<NotifDebugSnapshotResult> {
   const isStandalone =
     (typeof window !== 'undefined' && window.matchMedia?.('(display-mode: standalone)').matches) ||
     Boolean((navigator as any)?.standalone);
@@ -227,51 +258,25 @@ export async function collectNotifDebugSnapshot() {
   const permission =
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported';
 
-  let swInfo: any = { supported: 'serviceWorker' in navigator };
-  let activeNotifications: any[] = [];
-  let getNotificationsError: string | null = null;
+  let swInfo: Record<string, any> = { sup: 'serviceWorker' in navigator };
+  let activeNotifications: Notification[] = [];
+  let getNotifErr: string | null = null;
 
   if ('serviceWorker' in navigator) {
     try {
-      const reg = await navigator.serviceWorker.getRegistration();
-      const allRegs = await navigator.serviceWorker.getRegistrations().catch(() => []);
-      const registrations = await Promise.all(
-        allRegs.map(async (r) => {
-          let notifCount: number | null = null;
-          let notifErr: string | null = null;
-          if (typeof r.getNotifications === 'function') {
-            try {
-              const list = await r.getNotifications();
-              notifCount = list.length;
-            } catch (err: any) {
-              notifErr = err?.message || String(err);
-            }
-          }
-          return {
-            scope: r.scope,
-            active: r.active ? { scriptURL: r.active.scriptURL, state: r.active.state } : null,
-            waiting: r.waiting ? { scriptURL: r.waiting.scriptURL, state: r.waiting.state } : null,
-            installing: r.installing ? { scriptURL: r.installing.scriptURL, state: r.installing.state } : null,
-            swPing: await querySwDebugInfo(r),
-            notificationsCount: notifCount,
-            notificationsError: notifErr,
-          };
-        })
-      );
+      const [reg, allRegs] = await Promise.all([
+        navigator.serviceWorker.getRegistration().catch(() => undefined),
+        navigator.serviceWorker.getRegistrations().catch(() => [] as ServiceWorkerRegistration[]),
+      ]);
+      const ping = await querySwDebugInfo(reg);
 
       swInfo = {
-        supported: true,
-        hasReg: Boolean(reg),
-        regCount: allRegs.length,
-        scope: reg?.scope || null,
-        active: reg?.active ? { scriptURL: reg.active.scriptURL, state: reg.active.state } : null,
-        waiting: reg?.waiting ? { scriptURL: reg.waiting.scriptURL, state: reg.waiting.state } : null,
-        installing: reg?.installing ? { scriptURL: reg.installing.scriptURL, state: reg.installing.state } : null,
-        controller: navigator.serviceWorker.controller
-          ? { scriptURL: navigator.serviceWorker.controller.scriptURL, state: navigator.serviceWorker.controller.state }
-          : null,
-        swPing: await querySwDebugInfo(reg),
-        registrations,
+        regs: allRegs.length,
+        active: reg?.active?.state || null,
+        waiting: reg?.waiting?.state || null,
+        ctrl: navigator.serviceWorker.controller?.state || null,
+        swVer: ping?.version || (ping?.timeout ? 'timeout' : null),
+        swGetNotif: ping?.hasGetNotifications ?? null,
       };
 
       const seenRegs = new Set<ServiceWorkerRegistration>();
@@ -287,37 +292,40 @@ export async function collectNotifDebugSnapshot() {
         }
       }
 
-      const collected: any[] = [];
       for (const r of regsToScan) {
         if (typeof r.getNotifications === 'function') {
           try {
             const list = await r.getNotifications();
-            for (const n of list) {
-              collected.push({
-                ...summarizeNotification(n),
-                ...(regsToScan.length > 1 ? { regScope: r.scope } : {}),
-              });
-            }
+            activeNotifications.push(...list);
           } catch (err: any) {
-            getNotificationsError = err?.message || String(err);
+            getNotifErr = (err?.message || String(err)).slice(0, 80);
           }
         }
       }
-      activeNotifications = collected;
     } catch (err: any) {
-      swInfo.error = err?.message || String(err);
+      swInfo.err = (err?.message || String(err)).slice(0, 80);
     }
   }
 
+  const first = activeNotifications[0] || null;
+  const topNotification = first
+    ? {
+        tag: first.tag || '',
+        data: first.data && typeof first.data === 'object' ? { ...(first.data as Record<string, any>) } : null,
+      }
+    : null;
+
   return {
-    capturedAt: new Date().toISOString(),
-    url: typeof window !== 'undefined' ? window.location.href : '',
-    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
-    isStandalone,
-    notificationPermission: permission,
-    sw: swInfo,
-    activeNotificationsCount: activeNotifications.length,
-    activeNotifications,
-    getNotificationsError,
+    snapshot: {
+      at: new Date().toISOString().slice(11, 23),
+      env: compactUserAgent(),
+      sa: isStandalone,
+      perm: permission,
+      sw: swInfo,
+      count: activeNotifications.length,
+      byTag: summarizeTagCounts(activeNotifications),
+      ...(getNotifErr ? { err: getNotifErr } : {}),
+    },
+    topNotification,
   };
 }

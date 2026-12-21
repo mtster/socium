@@ -26,40 +26,55 @@ function registerNotifDebugTab() {
     if (typeof eruda.get === 'function' && eruda.get('notif-debug')) return;
   } catch {}
 
-  let currentSnapshot: any = null;
+  let currentSnapshot: Record<string, any> | null = null;
+  let currentTopNotif: { tag: string; data: Record<string, any> | null } | null = null;
   let currentLogs: NotifDebugEntry[] = [];
   let containerEl: HTMLElement | null = null;
   let statusText = '';
+  let renderTimer: number | null = null;
 
-  const buildReportText = () =>
-    JSON.stringify(
-      {
-        snapshot: currentSnapshot,
-        logs: currentLogs,
-      },
-      null,
-      2
-    );
+  const MAX_LOGS_SHOWN = 30;
+  const MAX_REPORT_CHARS = 6000;
+
+  const formatEntryLine = (entry: NotifDebugEntry): string => {
+    const t = entry.ts ? entry.ts.slice(11, 23) : '';
+    const d = entry.data !== undefined ? ` ${JSON.stringify(entry.data)}` : '';
+    return `${t} [${entry.src.toUpperCase()}] ${entry.ev}${d}`;
+  };
+
+  const buildReportText = () => {
+    const header = `SNAP ${JSON.stringify(currentSnapshot || {})}`;
+    const lines = currentLogs.slice(-MAX_LOGS_SHOWN).map(formatEntryLine);
+    let out = `${header}\nLOGS (${lines.length}):`;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const next = `\n${lines[i]}`;
+      if (out.length + next.length > MAX_REPORT_CHARS) {
+        out += `\n...[truncated to ${MAX_REPORT_CHARS} chars]`;
+        break;
+      }
+      out += next;
+    }
+    return out.slice(0, MAX_REPORT_CHARS);
+  };
 
   const render = () => {
     if (!containerEl) return;
-    const snapJson = currentSnapshot ? escapeHtml(JSON.stringify(currentSnapshot, null, 2)) : 'Tap Refresh...';
+    const snapText = currentSnapshot ? escapeHtml(JSON.stringify(currentSnapshot, null, 2)) : 'Tap Refresh...';
+    const visibleLogs = currentLogs.slice(-MAX_LOGS_SHOWN).reverse();
     const logsHtml =
-      currentLogs.length === 0
+      visibleLogs.length === 0
         ? '<div style="opacity:0.6;padding:8px 0;">No logs yet. Trigger a push, tap a notification, or open a chat.</div>'
-        : currentLogs
-            .slice()
-            .reverse()
+        : visibleLogs
             .map((entry) => {
               const color = entry.src === 'sw' ? '#60a5fa' : '#34d399';
-              const body = entry.data !== undefined ? escapeHtml(JSON.stringify(entry.data, null, 2)) : '';
-              return `<div style="border-bottom:1px solid #2a2a2a;padding:6px 0;">
-                <div style="font-size:11px;">
+              const body = entry.data !== undefined ? escapeHtml(JSON.stringify(entry.data)) : '';
+              return `<div style="border-bottom:1px solid #2a2a2a;padding:5px 0;">
+                <div style="font-size:10px;word-break:break-word;">
                   <span style="color:#888;">${escapeHtml(entry.ts.slice(11, 23))}</span>
-                  <span style="color:${color};font-weight:700;margin-left:6px;">[${entry.src.toUpperCase()}]</span>
-                  <span style="color:#fff;margin-left:6px;font-weight:600;">${escapeHtml(entry.ev)}</span>
+                  <span style="color:${color};font-weight:700;margin-left:4px;">[${entry.src.toUpperCase()}]</span>
+                  <span style="color:#fff;margin-left:4px;font-weight:600;">${escapeHtml(entry.ev)}</span>
+                  ${body ? `<span style="color:#d1d5db;margin-left:4px;">${body}</span>` : ''}
                 </div>
-                ${body ? `<pre style="margin:4px 0 0;white-space:pre-wrap;word-break:break-word;font-size:10px;color:#d1d5db;">${body}</pre>` : ''}
               </div>`;
             })
             .join('');
@@ -75,15 +90,25 @@ function registerNotifDebugTab() {
         </div>
         ${statusText ? `<div style="margin-bottom:8px;color:#fbbf24;font-size:11px;">${escapeHtml(statusText)}</div>` : ''}
         <div style="font-weight:700;margin-bottom:4px;color:#93c5fd;">Live Snapshot</div>
-        <pre style="margin:0 0 12px;padding:8px;background:#1a1a1a;border:1px solid #2a2a2a;border-radius:6px;white-space:pre-wrap;word-break:break-word;font-size:10px;max-height:220px;overflow:auto;">${snapJson}</pre>
-        <div style="font-weight:700;margin-bottom:4px;color:#6ee7b7;">Persisted Logs (${currentLogs.length}, newest first)</div>
+        <pre style="margin:0 0 12px;padding:8px;background:#1a1a1a;border:1px solid #2a2a2a;border-radius:6px;white-space:pre-wrap;word-break:break-word;font-size:10px;max-height:180px;overflow:auto;">${snapText}</pre>
+        <div style="font-weight:700;margin-bottom:4px;color:#6ee7b7;">Distilled Logs (${visibleLogs.length}/${MAX_LOGS_SHOWN}, newest first)</div>
         <div style="padding:0 8px;background:#1a1a1a;border:1px solid #2a2a2a;border-radius:6px;">${logsHtml}</div>
       </div>
     `;
   };
 
+  const scheduleRender = () => {
+    if (renderTimer !== null) return;
+    renderTimer = window.setTimeout(() => {
+      renderTimer = null;
+      render();
+    }, 120);
+  };
+
   const refresh = async () => {
-    currentSnapshot = await collectNotifDebugSnapshot();
+    const res = await collectNotifDebugSnapshot();
+    currentSnapshot = res.snapshot;
+    currentTopNotif = res.topNotification;
     currentLogs = await readNotifDebugLogs();
     render();
   };
@@ -93,7 +118,7 @@ function registerNotifDebugTab() {
     try {
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
         await navigator.clipboard.writeText(text);
-        statusText = `Copied ${text.length} chars to clipboard!`;
+        statusText = `Copied ${text.length} chars (compact report)!`;
         render();
         return;
       }
@@ -138,13 +163,13 @@ function registerNotifDebugTab() {
   };
 
   const closeTopGroup = async () => {
-    const first = currentSnapshot?.activeNotifications?.[0];
-    if (!first) {
+    if (!currentTopNotif) {
       statusText = 'No active notifications to close.';
       render();
       return;
     }
-    const d = first.data || {};
+    const d = currentTopNotif.data || {};
+    const tag = currentTopNotif.tag || '';
     let scope: NotificationCleanupScope | null = null;
     if (d.callId) scope = { kind: 'call', callId: d.callId };
     else if (d.groupChatId) scope = { kind: 'group', groupChatId: d.groupChatId };
@@ -152,9 +177,16 @@ function registerNotifDebugTab() {
     else if (d.activityId || d.type === 'activity') scope = { kind: 'feed' };
     else if (d.requesterId) scope = { kind: 'request', requesterId: d.requesterId };
     else if (d.senderId || d.chatId) scope = { kind: 'dm', peerId: d.senderId || d.chatId };
+    else if (tag.startsWith('call:') || tag.startsWith('call_')) scope = { kind: 'call', callId: tag.slice(5) };
+    else if (tag.startsWith('group:') || tag.startsWith('group_')) scope = { kind: 'group', groupChatId: tag.slice(6) };
+    else if (tag.startsWith('chat:')) scope = { kind: 'dm', peerId: tag.slice(5) };
+    else if (tag.startsWith('dm_')) scope = { kind: 'dm', peerId: tag.slice(3) };
+    else if (tag.startsWith('post:')) scope = { kind: 'post', postId: tag.slice(5) };
+    else if (tag === 'feed' || tag.startsWith('feed:')) scope = { kind: 'feed' };
+    else if (tag.startsWith('connect:')) scope = { kind: 'request', requesterId: tag.slice(8) };
 
     if (!scope) {
-      statusText = `Could not infer scope from top notification (${first.tag || 'no tag'}).`;
+      statusText = `Could not infer scope from top notification (${tag || 'no tag'}).`;
       render();
       return;
     }
@@ -164,7 +196,7 @@ function registerNotifDebugTab() {
     setTimeout(() => {
       statusText = `Cleared ${scope!.kind} — check logs & Notification Center.`;
       refresh();
-    }, 300);
+    }, 350);
   };
 
   eruda.add({
@@ -194,8 +226,8 @@ function registerNotifDebugTab() {
         });
       }
       unsubscribeLogs = subscribeNotifDebugLogs((entry) => {
-        currentLogs = [...currentLogs, entry].slice(-120);
-        render();
+        currentLogs = [...currentLogs, entry].slice(-MAX_LOGS_SHOWN);
+        scheduleRender();
       });
       refresh();
     },
@@ -209,6 +241,10 @@ function registerNotifDebugTab() {
       return this as any;
     },
     destroy() {
+      if (renderTimer !== null) {
+        window.clearTimeout(renderTimer);
+        renderTimer = null;
+      }
       if (unsubscribeLogs) {
         unsubscribeLogs();
         unsubscribeLogs = null;

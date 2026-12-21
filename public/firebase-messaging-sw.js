@@ -15,13 +15,37 @@ firebase.initializeApp({
   appId: "1:43198571088:web:97d0170b52ea90af146755"
 });
 
-const SW_VERSION = '280.1';
+const SW_VERSION = '282.0';
 const DEBUG_DB_NAME = 'socium-notif-debug';
 const DEBUG_STORE_NAME = 'logs';
-const DEBUG_MAX_ENTRIES = 120;
+const DEBUG_MAX_ENTRIES = 30;
+const DEBUG_MAX_DATA_CHARS = 400;
+
+function shortDebugId(str) {
+  const s = cleanRouteId(str);
+  if (!s) return '';
+  return s.replace(/([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '$1').slice(0, 32);
+}
+
+function summarizeTagCounts(list) {
+  const counts = {};
+  for (let i = 0; i < list.length; i++) {
+    const key = shortDebugId(list[i].tag) || '(none)';
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  return counts;
+}
 
 function safeDebugClone(val) {
-  try { return JSON.parse(JSON.stringify(val)); } catch (_) { return String(val); }
+  try {
+    const str = JSON.stringify(val);
+    if (str && str.length > DEBUG_MAX_DATA_CHARS) {
+      return { _trunc: true, s: str.slice(0, DEBUG_MAX_DATA_CHARS) };
+    }
+    return JSON.parse(str);
+  } catch (_) {
+    return String(val).slice(0, DEBUG_MAX_DATA_CHARS);
+  }
 }
 
 function openDebugDbSw() {
@@ -51,7 +75,7 @@ function swDebugLog(ev, data) {
     ev: ev,
     data: data !== undefined ? safeDebugClone(data) : undefined
   };
-  try { console.log('[NOTIF-DBG][sw ' + SW_VERSION + '] ' + ev, data || ''); } catch (_) {}
+  try { console.log('[NOTIF-DBG][sw ' + SW_VERSION + '] ' + ev, entry.data || ''); } catch (_) {}
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       const ch = new BroadcastChannel('socium-notif-debug');
@@ -64,7 +88,7 @@ function swDebugLog(ev, data) {
     return new Promise(function(resolve) {
       let settled = false;
       function done() { if (!settled) { settled = true; resolve(); } }
-      setTimeout(done, 300);
+      setTimeout(done, 250);
       try {
         const tx = db.transaction(DEBUG_STORE_NAME, 'readwrite');
         const store = tx.objectStore(DEBUG_STORE_NAME);
@@ -98,24 +122,10 @@ function swDebugLog(ev, data) {
 function summarizeNotifSw(n) {
   const d = (n && n.data && typeof n.data === 'object') ? n.data : null;
   return {
-    tag: (n && n.tag) || '',
-    title: (n && n.title) || '',
-    body: (n && n.body) || '',
-    timestamp: (n && n.timestamp) || null,
-    data: d ? {
-      type: d.type || '',
-      category: d.category || '',
-      groupKey: d.groupKey || '',
-      cleanupKey: d.cleanupKey || '',
-      senderId: d.senderId || '',
-      groupChatId: d.groupChatId || '',
-      chatId: d.chatId || '',
-      postId: d.postId || '',
-      activityId: d.activityId || '',
-      requesterId: d.requesterId || '',
-      callId: d.callId || '',
-      url: d.url || ''
-    } : null
+    tag: shortDebugId((n && n.tag) || ''),
+    gk: shortDebugId((d && (d.groupKey || d.cleanupKey)) || ''),
+    type: (d && (d.category || d.type)) || '',
+    hasData: Boolean(d)
   };
 }
 
@@ -340,9 +350,24 @@ function deriveNotificationScope(meta, rawData, fallbackTag) {
     const cid = tag.slice(5);
     return { kind: 'call', callId: cid, category: 'call', groupKey: 'call:' + cid };
   }
+  if (tag && (tag.indexOf('group:') === 0 || tag.indexOf('group_') === 0)) {
+    const gid = tag.slice(6);
+    if (gid) return { kind: 'group', groupChatId: gid, category: 'group', groupKey: 'group:' + gid };
+  }
+  if (tag && tag.indexOf('chat:') === 0) {
+    const pid = tag.slice(5);
+    if (pid) return { kind: 'dm', peerId: pid, category: 'dm', groupKey: 'chat:' + pid };
+  }
+  if (tag && tag.indexOf('dm_') === 0) {
+    const pid = tag.slice(3);
+    if (pid) return { kind: 'dm', peerId: pid, category: 'dm', groupKey: 'chat:' + pid };
+  }
   if (tag && tag.indexOf('post:') === 0) {
     const pid = tag.slice(5);
     return { kind: 'post', postId: pid, category: 'post', groupKey: 'post:' + pid };
+  }
+  if (tag && (tag === 'feed' || tag.indexOf('feed:') === 0)) {
+    return { kind: 'feed', category: 'feed', groupKey: 'feed:general' };
   }
   if (tag && tag.indexOf('connect:') === 0) {
     const rid = tag.slice(8);
@@ -483,51 +508,152 @@ function scopeToTag(scope) {
   return '';
 }
 
-function closeNotificationsByScope(scope, reason) {
-  if (!scope || !self.registration || !self.registration.getNotifications) {
-    return swDebugLog('sw.cleanup.skip', { reason: reason || 'unknown', scope: scope, hasGetNotifications: Boolean(self.registration && self.registration.getNotifications) });
-  }
-  // Deliberately call getNotifications() with NO tag filter to catch stacked duplicates (WebKit Bug #258922)
-  return self.registration.getNotifications()
-    .then(function(list) {
-      const matching = list.filter(function(n) {
-        return notificationMatchesScope(n, scope);
-      });
-      const beforeLog = swDebugLog('sw.cleanup.before', {
-        reason: reason || 'unknown',
-        version: SW_VERSION,
-        scope: scope,
-        totalCount: list.length,
-        matchedCount: matching.length,
-        all: list.map(summarizeNotifSw)
-      });
+function collectNotificationsForScope(tagHints) {
+  const uniqueTags = [];
+  const seenTag = {};
+  (tagHints || []).forEach(function(t) {
+    const cleaned = cleanRouteId(t);
+    if (cleaned && !seenTag[cleaned]) {
+      seenTag[cleaned] = true;
+      uniqueTags.push(cleaned);
+    }
+  });
 
-      const closeResults = [];
-      const closePromises = matching.map(function(n) {
-        try {
-          const ret = n.close();
-          closeResults.push({ tag: n.tag || '', ok: true, returnedPromise: Boolean(ret && typeof ret.then === 'function') });
-          return ret;
-        } catch (err) {
-          closeResults.push({ tag: n.tag || '', ok: false, err: (err && err.message) || String(err) });
-          return undefined;
+  // Query BOTH unfiltered getNotifications() AND tag-filtered getNotifications({ tag })
+  // to work around iOS WebKit discrepancies between filtered and unfiltered queries (Bug #258922).
+  const queries = [self.registration.getNotifications().catch(function() { return []; })];
+  uniqueTags.forEach(function(t) {
+    queries.push(self.registration.getNotifications({ tag: t }).catch(function() { return []; }));
+  });
+
+  return Promise.all(queries).then(function(results) {
+    const unfiltered = Array.isArray(results[0]) ? results[0] : [];
+    const byTagLists = results.slice(1);
+    const merged = [];
+    const seenKeys = {};
+
+    function addIfNew(n, fromTagQuery) {
+      if (!n) return;
+      // Avoid deduplicating distinct notifications that share the exact same tag on iOS:
+      // prefer reference identity via Set if supported, otherwise close all instances directly.
+      merged.push({ n: n, fromTagQuery: fromTagQuery });
+    }
+
+    if (typeof Set !== 'undefined') {
+      const refSet = new Set();
+      unfiltered.forEach(function(n) {
+        if (n && !refSet.has(n)) {
+          refSet.add(n);
+          addIfNew(n, false);
         }
       });
+      byTagLists.forEach(function(arr) {
+        if (!Array.isArray(arr)) return;
+        arr.forEach(function(n) {
+          if (n && !refSet.has(n)) {
+            refSet.add(n);
+            addIfNew(n, true);
+          }
+        });
+      });
+    } else {
+      unfiltered.forEach(function(n) { addIfNew(n, false); });
+      byTagLists.forEach(function(arr) {
+        if (Array.isArray(arr)) arr.forEach(function(n) { addIfNew(n, true); });
+      });
+    }
 
-      return Promise.all([beforeLog, Promise.all(closePromises)]).then(function() {
-        return swDebugLog('sw.cleanup.close', { reason: reason || 'unknown', results: closeResults });
-      }).then(function() {
+    return {
+      totalUnfiltered: unfiltered.length,
+      tagQueryCount: byTagLists.reduce(function(acc, arr) { return acc + (Array.isArray(arr) ? arr.length : 0); }, 0),
+      merged: merged,
+      unfiltered: unfiltered
+    };
+  });
+}
+
+function closeNotificationsByScope(scope, reason, extraTag) {
+  if (!self.registration || !self.registration.getNotifications) {
+    return swDebugLog('sw.cleanup.skip', { r: reason || '?', hasGet: false });
+  }
+  const canonicalTag = scope ? scopeToTag(scope) : '';
+  const fallbackTag = cleanRouteId(extraTag);
+  const tagHints = [];
+  if (canonicalTag) tagHints.push(canonicalTag);
+  if (fallbackTag && fallbackTag !== canonicalTag) tagHints.push(fallbackTag);
+  if (!scope && !fallbackTag) {
+    return Promise.resolve();
+  }
+
+  return collectNotificationsForScope(tagHints)
+    .then(function(info) {
+      const matched = [];
+      for (let i = 0; i < info.merged.length; i++) {
+        const entry = info.merged[i];
+        const n = entry.n;
+        const nTag = cleanRouteId(n.tag);
+        const isMatch =
+          entry.fromTagQuery ||
+          (scope && notificationMatchesScope(n, scope)) ||
+          (fallbackTag && nTag === fallbackTag);
+        if (isMatch) matched.push(n);
+      }
+
+      // Immediately close every matching notification synchronously BEFORE any IndexedDB logging
+      // so iOS SpringBoard IPC fires before WebKit can suspend the Service Worker.
+      let okCount = 0;
+      let failCount = 0;
+      let firstErr = '';
+      const closePromises = [];
+      for (let j = 0; j < matched.length; j++) {
+        try {
+          const ret = matched[j].close();
+          okCount++;
+          if (ret && typeof ret.then === 'function') {
+            closePromises.push(ret.catch(function(e) {
+              failCount++;
+              if (!firstErr) firstErr = (e && e.message) || String(e);
+            }));
+          }
+        } catch (err) {
+          failCount++;
+          if (!firstErr) firstErr = (err && err.message) || String(err);
+        }
+      }
+
+      const waitClose = closePromises.length > 0 ? Promise.all(closePromises) : Promise.resolve();
+      const beforeTags = summarizeTagCounts(info.unfiltered);
+
+      return waitClose.then(function() {
         return self.registration.getNotifications().then(function(afterList) {
-          return swDebugLog('sw.cleanup.after', {
-            reason: reason || 'unknown',
-            totalCount: afterList.length,
-            remainingTags: afterList.map(function(n) { return n.tag || ''; })
+          return swDebugLog('sw.cleanup', {
+            r: reason || '?',
+            v: SW_VERSION,
+            sc: shortDebugId(canonicalTag || fallbackTag),
+            tot: info.totalUnfiltered,
+            tagQ: info.tagQueryCount,
+            match: matched.length,
+            ok: okCount,
+            fail: failCount,
+            ...(firstErr ? { err: firstErr.slice(0, 80) } : {}),
+            before: beforeTags,
+            afterTot: afterList.length,
+            after: summarizeTagCounts(afterList)
           });
-        }).catch(function() {});
+        }).catch(function() {
+          return swDebugLog('sw.cleanup', {
+            r: reason || '?',
+            sc: shortDebugId(canonicalTag || fallbackTag),
+            tot: info.totalUnfiltered,
+            match: matched.length,
+            ok: okCount,
+            fail: failCount
+          });
+        });
       });
     })
     .catch(function(err) {
-      return swDebugLog('sw.cleanup.err', { reason: reason || 'unknown', err: (err && err.message) || String(err) });
+      return swDebugLog('sw.cleanup.err', { r: reason || '?', err: ((err && err.message) || String(err)).slice(0, 80) });
     });
 }
 
@@ -561,12 +687,9 @@ self.addEventListener('message', function(event) {
     }
     return;
   }
-  if (msg.type === 'CLEAR_NOTIFICATIONS' && msg.scope) {
+  if (msg.type === 'CLEAR_NOTIFICATIONS' && (msg.scope || msg.groupKey)) {
     event.waitUntil(
-      Promise.all([
-        swDebugLog('sw.message.CLEAR_NOTIFICATIONS', { version: SW_VERSION, scope: msg.scope, groupKey: msg.groupKey || '' }),
-        closeNotificationsByScope(msg.scope, 'message')
-      ])
+      closeNotificationsByScope(msg.scope, 'msg', msg.groupKey)
     );
   }
 });
@@ -770,13 +893,12 @@ self.addEventListener('push', function(event) {
   }
 
   const ios = isIOSWebKit();
-
-  // Strictly display a visible notification on every push event (never call getNotifications/.close inside push).
+  // On iOS WebKit, omit `renotify` (unsupported / can worsen non-replacing stacking).
   const showOptions = {
     body: body,
     icon: webpushNotif.icon || notifBlock.icon || '/icon-192.png',
     badge: '/icon-192.png',
-    ...(canonicalTag ? { tag: canonicalTag, renotify: effectiveRenotify } : {}),
+    ...(canonicalTag ? (ios ? { tag: canonicalTag } : { tag: canonicalTag, renotify: effectiveRenotify }) : {}),
     ...(isIncomingCall && !ios ? {
       requireInteraction: true,
       vibrate: [500, 200, 500],
@@ -803,28 +925,26 @@ self.addEventListener('push', function(event) {
     }
   };
 
-  const pushLogPromise = swDebugLog('sw.push.received', {
-    version: SW_VERSION,
-    isDeclarativePush: Boolean(isDeclarativePush),
-    mutable: raw && raw.mutable,
-    rawKeys: raw && typeof raw === 'object' ? Object.keys(raw) : [],
-    title: title,
-    body: body,
-    rawTag: rawTag || '',
-    canonicalTag: canonicalTag || '',
-    canonicalGroupKey: canonicalGroupKey || '',
-    inferredType: inferredType,
-    scopeInfo: scopeInfo,
-    ios: ios
-  });
-
   const showPromise = self.registration.showNotification(title, showOptions)
     .then(function() {
-      return swDebugLog('sw.push.showNotification.ok', { tag: canonicalTag || '', groupKey: canonicalGroupKey || '' });
+      return swDebugLog('sw.push', {
+        v: SW_VERSION,
+        t: inferredType,
+        tag: shortDebugId(canonicalTag),
+        rawTag: rawTag && rawTag !== canonicalTag ? shortDebugId(rawTag) : '',
+        ios: ios,
+        ok: 1
+      });
     })
     .catch(function(err) {
-      return swDebugLog('sw.push.showNotification.err', { err: (err && err.message) || String(err) });
+      return swDebugLog('sw.push.err', {
+        v: SW_VERSION,
+        tag: shortDebugId(canonicalTag),
+        err: ((err && err.message) || String(err)).slice(0, 80)
+      });
     });
+
+  const pushLogPromise = Promise.resolve();
 
   const badgePromise = isIncomingCall
     ? Promise.resolve()
@@ -969,24 +1089,21 @@ self.addEventListener('notificationclick', function(event) {
     timestamp: Date.now()
   };
 
-  // Sweep all stale banners belonging to the clicked scope without touching unrelated threads.
-  const clickedScope = deriveNotificationScope(meta, dataNode, event.notification.tag);
-  const clickLogPromise = swDebugLog('sw.notificationclick.start', {
-    version: SW_VERSION,
-    action: event.action || '',
-    tapped: summarizeNotifSw(event.notification),
-    derivedScope: clickedScope
-  });
-  const cleanupPromise = clickedScope ? closeNotificationsByScope(clickedScope, 'notificationclick') : Promise.resolve();
+  // Sweep all stale banners belonging to the clicked scope (including fallback event.notification.tag)
+  // immediately BEFORE focusing/opening window so iOS doesn't suspend the SW mid-sweep.
+  const clickedTag = cleanRouteId(event.notification.tag);
+  const clickedScope = deriveNotificationScope(meta, dataNode, clickedTag);
+  const cleanupPromise = (clickedScope || clickedTag)
+    ? closeNotificationsByScope(clickedScope, 'click', clickedTag)
+    : Promise.resolve();
 
   // Start storage persistence immediately in parallel
   const persistPromise = persistNotificationRoute(routeData);
 
-  // Wait up to 350ms for cleanup sweep BEFORE focusing/opening window so iOS doesn't suspend SW mid-sweep,
-  // while still failing open quickly so navigation is never delayed.
+  // Give iOS enough time (up to 750ms) to finish IPC dismissal before foregrounding the window
   const cleanupBeforeNav = Promise.race([
     cleanupPromise,
-    new Promise(function(resolve) { setTimeout(resolve, 350); })
+    new Promise(function(resolve) { setTimeout(resolve, 750); })
   ]);
 
   const clientActionPromise = cleanupBeforeNav.then(function() {
@@ -1000,18 +1117,17 @@ self.addEventListener('notificationclick', function(event) {
       sameOrigin.find(function(c) { return c.visibilityState === 'visible'; }) ||
       sameOrigin[0];
 
-    await swDebugLog('sw.notificationclick.clients', {
-      totalClients: windowClients.length,
-      sameOriginCount: sameOrigin.length,
-      hasTarget: Boolean(targetClient),
-      targetUrl: targetClient ? targetClient.url : null,
-      routeUrl: routeData.url
-    });
-
     if (!targetClient) {
       if (clients.openWindow) {
-        return clients.openWindow(routeData.url);
+        await clients.openWindow(routeData.url);
       }
+      await swDebugLog('sw.click', {
+        v: SW_VERSION,
+        tag: shortDebugId(clickedTag),
+        sc: clickedScope ? shortDebugId(clickedScope.groupKey) : '',
+        nav: 'openWindow',
+        clients: sameOrigin.length
+      });
       return;
     }
 
@@ -1020,7 +1136,6 @@ self.addEventListener('notificationclick', function(event) {
     }
 
     const acked = await sendMessageWithAck(targetClient, routeData, 350);
-    await swDebugLog('sw.notificationclick.routed', { acked: acked, routeUrl: routeData.url });
     if (!acked) {
       if ('navigate' in targetClient) {
         await targetClient.navigate(routeData.url).catch(function() {
@@ -1030,7 +1145,22 @@ self.addEventListener('notificationclick', function(event) {
         await clients.openWindow(routeData.url).catch(function() {});
       }
     }
+
+    await swDebugLog('sw.click', {
+      v: SW_VERSION,
+      tag: shortDebugId(clickedTag),
+      sc: clickedScope ? shortDebugId(clickedScope.groupKey) : '',
+      nav: acked ? 'msg' : 'nav',
+      clients: sameOrigin.length
+    });
+  }).then(function() {
+    // Follow-up post-focus sweep for iOS WebKit where SpringBoard occasionally drops the first close()
+    if (clickedScope || clickedTag) {
+      return new Promise(function(resolve) { setTimeout(resolve, 250); }).then(function() {
+        return closeNotificationsByScope(clickedScope, 'click_retry', clickedTag);
+      });
+    }
   });
 
-  event.waitUntil(Promise.all([clickLogPromise, persistPromise, cleanupPromise, clientActionPromise]));
+  event.waitUntil(Promise.all([persistPromise, cleanupPromise, clientActionPromise]));
 });

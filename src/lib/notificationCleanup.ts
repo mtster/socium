@@ -1,4 +1,4 @@
-import { appendNotifDebugLog, summarizeNotification } from './notifDebugLog';
+import { appendNotifDebugLog, shortDebugId, summarizeTagCounts } from './notifDebugLog';
 
 export type NotificationCleanupScope =
   | { kind: 'call'; callId: string }
@@ -286,17 +286,10 @@ export async function clearNotificationsByScope(scope: NotificationCleanupScope)
     }
     const regs = Array.from(regsMap.values());
 
-    appendNotifDebugLog('client.cleanup.start', {
-      scope,
-      groupKey,
-      permission: perm,
-      hasReg: regs.length > 0,
-      regScopes: regs.map((r) => r.scope),
-      regActiveState: primaryReg?.active?.state || null,
-      regWaitingState: primaryReg?.waiting?.state || null,
-      controllerState: navigator.serviceWorker.controller?.state || null,
-    });
-    if (regs.length === 0) return;
+    if (regs.length === 0) {
+      appendNotifDebugLog('cli.cleanup.skip', { sc: shortDebugId(groupKey), perm, regs: 0 });
+      return;
+    }
 
     const targets = new Set<ServiceWorker>();
     for (const r of regs) {
@@ -307,56 +300,84 @@ export async function clearNotificationsByScope(scope: NotificationCleanupScope)
       try {
         worker.postMessage({ type: 'CLEAR_NOTIFICATIONS', scope, groupKey });
       } catch (err: any) {
-        appendNotifDebugLog('client.cleanup.postMessage.err', { err: err?.message || String(err) });
+        appendNotifDebugLog('cli.post.err', { err: (err?.message || String(err)).slice(0, 80) });
       }
     });
 
     for (const reg of regs) {
       if (typeof reg.getNotifications === 'function') {
-        const all = await reg.getNotifications();
-        const matching = all.filter((n) => matchesScope(n, scope));
-        appendNotifDebugLog('client.cleanup.before', {
-          regScope: reg.scope,
-          scope,
-          groupKey,
-          totalCount: all.length,
-          matchedCount: matching.length,
-          all: all.map(summarizeNotification),
-        });
+        // Query BOTH unfiltered and tag-filtered to work around WebKit Bug #258922 discrepancies
+        const [unfiltered, tagFiltered] = await Promise.all([
+          reg.getNotifications().catch(() => [] as Notification[]),
+          groupKey ? reg.getNotifications({ tag: groupKey }).catch(() => [] as Notification[]) : Promise.resolve([] as Notification[]),
+        ]);
 
-        const closeResults: any[] = [];
+        const seen = new Set<Notification>();
+        const matching: Notification[] = [];
+        for (const n of unfiltered) {
+          if (matchesScope(n, scope) && !seen.has(n)) {
+            seen.add(n);
+            matching.push(n);
+          }
+        }
+        for (const n of tagFiltered) {
+          if (!seen.has(n)) {
+            seen.add(n);
+            matching.push(n);
+          }
+        }
+
+        // Close synchronously first before any IndexedDB writes
+        let ok = 0;
+        let fail = 0;
+        let firstErr = '';
+        const closePromises: Promise<unknown>[] = [];
         for (const n of matching) {
           try {
             const ret = n.close() as unknown;
-            closeResults.push({ tag: n.tag || '', ok: true, returnedPromise: Boolean(ret && typeof (ret as any).then === 'function') });
+            ok++;
+            if (ret && typeof (ret as any).then === 'function') {
+              closePromises.push(
+                (ret as Promise<unknown>).catch((err: any) => {
+                  fail++;
+                  if (!firstErr) firstErr = err?.message || String(err);
+                })
+              );
+            }
           } catch (err: any) {
-            closeResults.push({ tag: n.tag || '', ok: false, err: err?.message || String(err) });
+            fail++;
+            if (!firstErr) firstErr = err?.message || String(err);
           }
         }
-        if (matching.length > 0) {
-          appendNotifDebugLog('client.cleanup.close', { regScope: reg.scope, results: closeResults });
-        }
+        if (closePromises.length > 0) await Promise.all(closePromises);
 
+        const beforeCounts = summarizeTagCounts(unfiltered);
         setTimeout(async () => {
           try {
             const after = await reg.getNotifications();
-            appendNotifDebugLog('client.cleanup.after_150ms', {
-              regScope: reg.scope,
-              scope,
-              groupKey,
-              totalCount: after.length,
-              remainingTags: after.map((n) => n.tag || ''),
+            appendNotifDebugLog('cli.cleanup', {
+              sc: shortDebugId(groupKey),
+              perm,
+              tot: unfiltered.length,
+              tagQ: tagFiltered.length,
+              match: matching.length,
+              ok,
+              fail,
+              ...(firstErr ? { err: firstErr.slice(0, 80) } : {}),
+              before: beforeCounts,
+              afterTot: after.length,
+              after: summarizeTagCounts(after),
             });
           } catch (err: any) {
-            appendNotifDebugLog('client.cleanup.after_150ms.err', { regScope: reg.scope, err: err?.message || String(err) });
+            appendNotifDebugLog('cli.cleanup.err', { sc: shortDebugId(groupKey), err: (err?.message || String(err)).slice(0, 80) });
           }
-        }, 150);
+        }, 200);
       } else {
-        appendNotifDebugLog('client.cleanup.no_getNotifications', { regScope: reg.scope, scope });
+        appendNotifDebugLog('cli.cleanup.no_get', { sc: shortDebugId(groupKey) });
       }
     }
   } catch (err: any) {
-    appendNotifDebugLog('client.cleanup.err', { scope, err: err?.message || String(err) });
+    appendNotifDebugLog('cli.cleanup.err', { sc: shortDebugId(groupKey), err: (err?.message || String(err)).slice(0, 80) });
   }
 }
 
