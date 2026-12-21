@@ -235,6 +235,30 @@ export async function collectNotifDebugSnapshot() {
     try {
       const reg = await navigator.serviceWorker.getRegistration();
       const allRegs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+      const registrations = await Promise.all(
+        allRegs.map(async (r) => {
+          let notifCount: number | null = null;
+          let notifErr: string | null = null;
+          if (typeof r.getNotifications === 'function') {
+            try {
+              const list = await r.getNotifications();
+              notifCount = list.length;
+            } catch (err: any) {
+              notifErr = err?.message || String(err);
+            }
+          }
+          return {
+            scope: r.scope,
+            active: r.active ? { scriptURL: r.active.scriptURL, state: r.active.state } : null,
+            waiting: r.waiting ? { scriptURL: r.waiting.scriptURL, state: r.waiting.state } : null,
+            installing: r.installing ? { scriptURL: r.installing.scriptURL, state: r.installing.state } : null,
+            swPing: await querySwDebugInfo(r),
+            notificationsCount: notifCount,
+            notificationsError: notifErr,
+          };
+        })
+      );
+
       swInfo = {
         supported: true,
         hasReg: Boolean(reg),
@@ -247,16 +271,39 @@ export async function collectNotifDebugSnapshot() {
           ? { scriptURL: navigator.serviceWorker.controller.scriptURL, state: navigator.serviceWorker.controller.state }
           : null,
         swPing: await querySwDebugInfo(reg),
+        registrations,
       };
 
-      if (reg && typeof reg.getNotifications === 'function') {
-        try {
-          const list = await reg.getNotifications();
-          activeNotifications = list.map(summarizeNotification);
-        } catch (err: any) {
-          getNotificationsError = err?.message || String(err);
+      const seenRegs = new Set<ServiceWorkerRegistration>();
+      const regsToScan: ServiceWorkerRegistration[] = [];
+      if (reg) {
+        seenRegs.add(reg);
+        regsToScan.push(reg);
+      }
+      for (const r of allRegs) {
+        if (!seenRegs.has(r)) {
+          seenRegs.add(r);
+          regsToScan.push(r);
         }
       }
+
+      const collected: any[] = [];
+      for (const r of regsToScan) {
+        if (typeof r.getNotifications === 'function') {
+          try {
+            const list = await r.getNotifications();
+            for (const n of list) {
+              collected.push({
+                ...summarizeNotification(n),
+                ...(regsToScan.length > 1 ? { regScope: r.scope } : {}),
+              });
+            }
+          } catch (err: any) {
+            getNotificationsError = err?.message || String(err);
+          }
+        }
+      }
+      activeNotifications = collected;
     } catch (err: any) {
       swInfo.error = err?.message || String(err);
     }

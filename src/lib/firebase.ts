@@ -39,12 +39,16 @@ export const ensureServiceWorkerRegistration = async (): Promise<ServiceWorkerRe
       }
     }
 
+    const rootScope = `${window.location.origin}/`;
     let reg = registrations.find((r) => {
+      const scriptUrl = r.active?.scriptURL || r.waiting?.scriptURL || r.installing?.scriptURL || '';
+      return scriptUrl.includes('firebase-messaging-sw.js') && r.scope === rootScope;
+    }) || registrations.find((r) => {
       const scriptUrl = r.active?.scriptURL || r.waiting?.scriptURL || r.installing?.scriptURL || '';
       return scriptUrl.includes('firebase-messaging-sw.js');
     });
 
-    if (!reg) {
+    if (!reg || reg.scope !== rootScope) {
       reg = await navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' });
     }
 

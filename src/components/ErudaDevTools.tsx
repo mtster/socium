@@ -8,6 +8,7 @@ import {
   subscribeNotifDebugLogs,
   NotifDebugEntry,
 } from '../lib/notifDebugLog';
+import { clearNotificationsByScope, NotificationCleanupScope } from '../lib/notificationCleanup';
 
 let erudaInitialized = false;
 let unsubscribeLogs: (() => void) | null = null;
@@ -69,6 +70,7 @@ function registerNotifDebugTab() {
           <button data-nd="refresh" style="padding:6px 10px;background:#2563eb;color:#fff;border:none;border-radius:6px;font-size:11px;">Refresh</button>
           <button data-nd="copy" style="padding:6px 10px;background:#059669;color:#fff;border:none;border-radius:6px;font-size:11px;">Copy Report</button>
           <button data-nd="update-sw" style="padding:6px 10px;background:#7c3aed;color:#fff;border:none;border-radius:6px;font-size:11px;">Force SW Update</button>
+          <button data-nd="close-top" style="padding:6px 10px;background:#d97706;color:#fff;border:none;border-radius:6px;font-size:11px;">Close Top Group</button>
           <button data-nd="clear-logs" style="padding:6px 10px;background:#374151;color:#fff;border:none;border-radius:6px;font-size:11px;">Clear Logs</button>
         </div>
         ${statusText ? `<div style="margin-bottom:8px;color:#fbbf24;font-size:11px;">${escapeHtml(statusText)}</div>` : ''}
@@ -135,6 +137,36 @@ function registerNotifDebugTab() {
     await refresh();
   };
 
+  const closeTopGroup = async () => {
+    const first = currentSnapshot?.activeNotifications?.[0];
+    if (!first) {
+      statusText = 'No active notifications to close.';
+      render();
+      return;
+    }
+    const d = first.data || {};
+    let scope: NotificationCleanupScope | null = null;
+    if (d.callId) scope = { kind: 'call', callId: d.callId };
+    else if (d.groupChatId) scope = { kind: 'group', groupChatId: d.groupChatId };
+    else if (d.postId) scope = { kind: 'post', postId: d.postId };
+    else if (d.activityId || d.type === 'activity') scope = { kind: 'feed' };
+    else if (d.requesterId) scope = { kind: 'request', requesterId: d.requesterId };
+    else if (d.senderId || d.chatId) scope = { kind: 'dm', peerId: d.senderId || d.chatId };
+
+    if (!scope) {
+      statusText = `Could not infer scope from top notification (${first.tag || 'no tag'}).`;
+      render();
+      return;
+    }
+    statusText = `Clearing ${scope.kind}...`;
+    render();
+    await clearNotificationsByScope(scope);
+    setTimeout(() => {
+      statusText = `Cleared ${scope!.kind} — check logs & Notification Center.`;
+      refresh();
+    }, 300);
+  };
+
   eruda.add({
     name: 'notif-debug',
     init($el: any) {
@@ -151,6 +183,8 @@ function registerNotifDebugTab() {
             copyReport();
           } else if (action === 'update-sw') {
             forceSwUpdate();
+          } else if (action === 'close-top') {
+            closeTopGroup();
           } else if (action === 'clear-logs') {
             clearNotifDebugLogs().then(() => {
               statusText = 'Logs cleared.';
