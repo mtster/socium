@@ -161,11 +161,11 @@ serve(async (req) => {
       }
     }
 
-    // Use deterministic per-sender collapse identifiers (never per-message UUIDs) so iOS/APNs
-    // replaces previous unread banners from the same sender instead of leaving stale duplicates.
+    // Deterministic per-sender taxonomy: chat:<sender_id> (Topic header uses RFC 8030-safe [A-Za-z0-9_-], <=32 chars)
     const senderIdStr = String(message.sender_id || 'unknown');
-    const collapseTag = `dm_${senderIdStr}`.slice(0, 64);
-    const webpushTopic = `dm_${senderIdStr.replace(/[^A-Za-z0-9]/g, '').slice(0, 29)}`;
+    const collapseTag = `chat:${senderIdStr}`.slice(0, 128);
+    const webpushTopic = `chat_${senderIdStr.replace(/[^A-Za-z0-9]/g, '').slice(0, 27)}`;
+    const apnsCollapseId = `chat_${senderIdStr.replace(/[^A-Za-z0-9-]/g, '').slice(0, 59)}`;
 
     let sentCount = 0;
     let failedCount = 0;
@@ -199,7 +199,7 @@ serve(async (req) => {
         },
         apns: {
           headers: {
-            'apns-collapse-id': collapseTag,
+            'apns-collapse-id': apnsCollapseId,
             'apns-priority': '10'
           },
           payload: {
@@ -212,7 +212,8 @@ serve(async (req) => {
         data: {
           type: 'chat',
           category: 'dm',
-          cleanupKey: `dm:${senderIdStr}`,
+          groupKey: collapseTag,
+          cleanupKey: collapseTag,
           title: senderName,
           body: bodyText,
           url: `/?chatId=${message.sender_id}`,

@@ -180,35 +180,65 @@ function getBadgeCount() {
   });
 }
 
+function isIOSWebKit() {
+  try {
+    const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+    return /iP(ad|hone|od)/.test(ua);
+  } catch (_) {
+    return false;
+  }
+}
+
 function deriveNotificationScope(meta, rawData, fallbackTag) {
   const dataObj = (rawData && typeof rawData === 'object') ? rawData : {};
   const explicitCategory = cleanRouteId(dataObj.category).toLowerCase();
   const explicitType = cleanRouteId(dataObj.type).toLowerCase();
+  const explicitGroupKey = cleanRouteId(dataObj.groupKey);
   const tag = cleanRouteId(fallbackTag);
 
   if (meta.callId) {
-    return { kind: 'call', callId: meta.callId, category: 'call', cleanupKey: 'call:' + meta.callId };
+    return { kind: 'call', callId: meta.callId, category: 'call', groupKey: 'call:' + meta.callId };
   }
   if (meta.groupChatId || explicitCategory === 'group' || explicitType === 'group') {
     const gid = meta.groupChatId || meta.chatId;
     if (gid) {
-      return { kind: 'group', groupChatId: gid, category: 'group', cleanupKey: 'group:' + gid };
+      return { kind: 'group', groupChatId: gid, category: 'group', groupKey: 'group:' + gid };
     }
   }
-  if (meta.activityId || explicitCategory === 'feed' || explicitType === 'activity') {
-    return { kind: 'feed', category: 'feed', cleanupKey: 'feed' };
+  if (meta.postId || explicitCategory === 'post' || explicitGroupKey.indexOf('post:') === 0) {
+    const pid = meta.postId || (explicitGroupKey.indexOf('post:') === 0 ? explicitGroupKey.slice(5) : '');
+    if (pid) {
+      return { kind: 'post', postId: pid, category: 'post', groupKey: 'post:' + pid };
+    }
   }
-  if ((explicitCategory === 'request' || explicitType === 'request' || meta.requesterId || meta.tab === 'profile') &&
+  if (meta.activityId || explicitCategory === 'feed' || explicitType === 'activity' || explicitGroupKey === 'feed:general') {
+    return { kind: 'feed', category: 'feed', groupKey: 'feed:general' };
+  }
+  if ((explicitCategory === 'request' || explicitType === 'request' || meta.requesterId || meta.tab === 'profile' || explicitGroupKey.indexOf('connect:') === 0) &&
       !meta.groupChatId && !meta.chatId && !meta.senderId) {
-    return { kind: 'request', category: 'request', cleanupKey: 'request' };
+    const rid = meta.requesterId || (explicitGroupKey.indexOf('connect:') === 0 ? explicitGroupKey.slice(8) : '');
+    return {
+      kind: 'request',
+      requesterId: rid || '',
+      category: 'request',
+      groupKey: rid ? 'connect:' + rid : 'request'
+    };
   }
   if (meta.senderId || meta.chatId) {
     const peerId = meta.chatId || meta.senderId;
-    return { kind: 'dm', peerId: peerId, category: 'dm', cleanupKey: 'dm:' + peerId };
+    return { kind: 'dm', peerId: peerId, category: 'dm', groupKey: 'chat:' + peerId };
   }
-  if (tag && tag.indexOf('call_') === 0) {
+  if (tag && (tag.indexOf('call_') === 0 || tag.indexOf('call:') === 0)) {
     const cid = tag.slice(5);
-    return { kind: 'call', callId: cid, category: 'call', cleanupKey: 'call:' + cid };
+    return { kind: 'call', callId: cid, category: 'call', groupKey: 'call:' + cid };
+  }
+  if (tag && tag.indexOf('post:') === 0) {
+    const pid = tag.slice(5);
+    return { kind: 'post', postId: pid, category: 'post', groupKey: 'post:' + pid };
+  }
+  if (tag && tag.indexOf('connect:') === 0) {
+    const rid = tag.slice(8);
+    return { kind: 'request', requesterId: rid, category: 'request', groupKey: 'connect:' + rid };
   }
   return null;
 }
@@ -219,22 +249,37 @@ function notificationMatchesScope(notification, scope) {
   const meta = extractRouteMetadata(dataObj, '/');
   const category = cleanRouteId(dataObj.category).toLowerCase();
   const type = cleanRouteId(dataObj.type).toLowerCase();
+  const groupKey = cleanRouteId(dataObj.groupKey);
   const cleanupKey = cleanRouteId(dataObj.cleanupKey);
   const tag = cleanRouteId(notification.tag);
 
   if (scope.kind === 'call') {
     const id = cleanRouteId(scope.callId);
     if (!id) return false;
-    return meta.callId === id || cleanupKey === 'call:' + id || tag === 'call_' + id;
+    return (
+      meta.callId === id ||
+      groupKey === 'call:' + id ||
+      cleanupKey === 'call:' + id ||
+      tag === 'call:' + id ||
+      tag === 'call_' + id
+    );
   }
 
   if (scope.kind === 'group') {
     const id = cleanRouteId(scope.groupChatId);
     if (!id) return false;
-    if (meta.callId || meta.activityId || category === 'feed' || category === 'request' || category === 'dm') {
+    if (meta.callId || meta.activityId || meta.postId || category === 'feed' || category === 'post' || category === 'request' || category === 'dm') {
       return false;
     }
-    if (cleanupKey === 'group:' + id || meta.groupChatId === id) return true;
+    if (
+      groupKey === 'group:' + id ||
+      cleanupKey === 'group:' + id ||
+      tag === 'group:' + id ||
+      tag === 'group_' + id ||
+      meta.groupChatId === id
+    ) {
+      return true;
+    }
     // Catch legacy group pushes where only chatId=<groupId> was set
     return !meta.groupChatId && meta.chatId === id;
   }
@@ -242,30 +287,70 @@ function notificationMatchesScope(notification, scope) {
   if (scope.kind === 'dm') {
     const id = cleanRouteId(scope.peerId);
     if (!id) return false;
-    if (meta.callId || meta.activityId || meta.groupChatId) return false;
-    if (category === 'feed' || category === 'request' || category === 'group' || type === 'group') {
+    if (meta.callId || meta.activityId || meta.postId || meta.groupChatId) return false;
+    if (category === 'feed' || category === 'post' || category === 'request' || category === 'group' || type === 'group') {
       return false;
     }
-    if (cleanupKey === 'dm:' + id) return true;
+    if (
+      groupKey === 'chat:' + id ||
+      cleanupKey === 'dm:' + id ||
+      cleanupKey === 'chat:' + id ||
+      tag === 'chat:' + id ||
+      tag === 'dm_' + id
+    ) {
+      return true;
+    }
     // Guard against legacy group pushes where chatId=groupId and senderId=memberId
     if (meta.chatId && meta.chatId !== id) return false;
     return meta.senderId === id || meta.chatId === id;
   }
 
-  if (scope.kind === 'feed') {
+  if (scope.kind === 'post') {
+    const id = cleanRouteId(scope.postId);
+    if (!id) return false;
     return (
+      groupKey === 'post:' + id ||
+      cleanupKey === 'post:' + id ||
+      tag === 'post:' + id ||
+      meta.postId === id
+    );
+  }
+
+  if (scope.kind === 'feed') {
+    if (meta.callId || meta.groupChatId || meta.chatId || meta.senderId || meta.requesterId) {
+      return false;
+    }
+    if (meta.postId || groupKey.indexOf('post:') === 0 || tag.indexOf('post:') === 0) {
+      return false;
+    }
+    return (
+      groupKey === 'feed:general' ||
+      tag === 'feed:general' ||
+      tag === 'feed' ||
+      cleanupKey === 'feed' ||
+      cleanupKey === 'feed:general' ||
       category === 'feed' ||
       type === 'activity' ||
-      cleanupKey === 'feed' ||
       Boolean(meta.activityId)
     );
   }
 
   if (scope.kind === 'request') {
-    if (meta.callId || meta.groupChatId || meta.chatId || meta.senderId || meta.activityId) {
+    if (meta.callId || meta.groupChatId || meta.chatId || meta.senderId || meta.activityId || meta.postId) {
       return false;
     }
+    const targetRequester = cleanRouteId(scope.requesterId);
+    if (targetRequester) {
+      return (
+        groupKey === 'connect:' + targetRequester ||
+        cleanupKey === 'connect:' + targetRequester ||
+        tag === 'connect:' + targetRequester ||
+        meta.requesterId === targetRequester
+      );
+    }
     return (
+      groupKey.indexOf('connect:') === 0 ||
+      tag.indexOf('connect:') === 0 ||
       category === 'request' ||
       type === 'request' ||
       cleanupKey === 'request' ||
@@ -277,24 +362,16 @@ function notificationMatchesScope(notification, scope) {
   return false;
 }
 
-function scopeToCleanupKey(scope) {
-  if (!scope || !scope.kind) return '';
-  if (scope.cleanupKey) return scope.cleanupKey;
-  if (scope.kind === 'call' && scope.callId) return 'call:' + scope.callId;
-  if (scope.kind === 'group' && scope.groupChatId) return 'group:' + scope.groupChatId;
-  if (scope.kind === 'dm' && scope.peerId) return 'dm:' + scope.peerId;
-  if (scope.kind === 'feed') return 'feed';
-  if (scope.kind === 'request') return 'request';
-  return '';
-}
-
 function scopeToTag(scope) {
   if (!scope || !scope.kind) return '';
-  if (scope.kind === 'call' && scope.callId) return ('call_' + scope.callId).slice(0, 64);
-  if (scope.kind === 'group' && scope.groupChatId) return ('group_' + scope.groupChatId).slice(0, 64);
-  if (scope.kind === 'dm' && scope.peerId) return ('dm_' + scope.peerId).slice(0, 64);
-  if (scope.kind === 'feed') return 'feed';
-  if (scope.kind === 'request') return 'request';
+  if (scope.kind === 'call' && scope.callId) return ('call:' + scope.callId).slice(0, 128);
+  if (scope.kind === 'group' && scope.groupChatId) return ('group:' + scope.groupChatId).slice(0, 128);
+  if (scope.kind === 'dm' && scope.peerId) return ('chat:' + scope.peerId).slice(0, 128);
+  if (scope.kind === 'post' && scope.postId) return ('post:' + scope.postId).slice(0, 128);
+  if (scope.kind === 'feed') return 'feed:general';
+  if (scope.kind === 'request') {
+    return scope.requesterId ? ('connect:' + scope.requesterId).slice(0, 128) : 'request';
+  }
   return '';
 }
 
@@ -302,14 +379,15 @@ function closeNotificationsByScope(scope) {
   if (!scope || !self.registration || !self.registration.getNotifications) {
     return Promise.resolve();
   }
-  // Deliberately call getNotifications() with NO tag filter for cross-browser compatibility
+  // Deliberately call getNotifications() with NO tag filter to catch stacked duplicates (WebKit Bug #258922)
   return self.registration.getNotifications()
     .then(function(list) {
-      list.forEach(function(n) {
-        if (notificationMatchesScope(n, scope)) {
-          try { n.close(); } catch (_) {}
-        }
+      const matching = list.filter(function(n) {
+        return notificationMatchesScope(n, scope);
       });
+      return Promise.all(matching.map(function(n) {
+        try { return n.close(); } catch (_) { return undefined; }
+      }));
     })
     .catch(function() {});
 }
@@ -348,7 +426,9 @@ function extractRouteMetadata(container, rawFallbackUrl) {
 
   const rawUrl =
     dataNode.url ||
+    dataNode.navigate ||
     nestedData.url ||
+    nestedData.navigate ||
     fcmNode.url ||
     (dataNode.fcmOptions && dataNode.fcmOptions.link) ||
     (dataNode.FCM_MSG && dataNode.FCM_MSG.fcmOptions && dataNode.FCM_MSG.fcmOptions.link) ||
@@ -361,6 +441,7 @@ function extractRouteMetadata(container, rawFallbackUrl) {
 
   let callId = cleanRouteId(dataNode.callId || nestedData.callId || fcmNode.callId);
   let activityId = cleanRouteId(dataNode.activityId || dataNode.activity_id || nestedData.activityId || nestedData.activity_id || fcmNode.activityId || fcmNode.activity_id);
+  let postId = cleanRouteId(dataNode.postId || dataNode.post_id || nestedData.postId || nestedData.post_id || fcmNode.postId || fcmNode.post_id);
   let groupChatId = cleanRouteId(
     dataNode.groupChatId || dataNode.group_chat_id || dataNode.groupId || dataNode.group_id ||
     nestedData.groupChatId || nestedData.group_chat_id || nestedData.groupId || nestedData.group_id ||
@@ -393,7 +474,11 @@ function extractRouteMetadata(container, rawFallbackUrl) {
     }
     if (!callId) callId = cleanRouteId(parsedUrl.searchParams.get('incoming_call'));
     if (!activityId) activityId = cleanRouteId(parsedUrl.searchParams.get('activity_id'));
+    if (!postId) postId = cleanRouteId(parsedUrl.searchParams.get('post_id') || parsedUrl.searchParams.get('postId'));
     if (!tab) tab = cleanRouteId(parsedUrl.searchParams.get('tab'));
+    if (!requesterId) {
+      requesterId = cleanRouteId(parsedUrl.searchParams.get('requester_id') || parsedUrl.searchParams.get('requesterId'));
+    }
     if (!groupChatId) {
       groupChatId = cleanRouteId(
         parsedUrl.searchParams.get('groupChatId') ||
@@ -453,6 +538,7 @@ function extractRouteMetadata(container, rawFallbackUrl) {
   return {
     callId: callId,
     activityId: activityId,
+    postId: postId,
     groupChatId: groupChatId,
     chatId: genericChatId,
     senderId: senderId,
@@ -478,11 +564,17 @@ self.addEventListener('push', function(event) {
     }
   }
 
+  const isDeclarativePush = raw && raw.web_push === 8030 && raw.notification && typeof raw.notification === 'object';
   const notifBlock = raw.notification || {};
-  const dataBlock = raw.data || {};
+  const dataBlock = (isDeclarativePush && notifBlock.data && typeof notifBlock.data === 'object')
+    ? notifBlock.data
+    : (raw.data || {});
   const webpushNotif = (raw.webpush && raw.webpush.notification) ? raw.webpush.notification : {};
 
-  const routeMeta = extractRouteMetadata(raw, notifBlock.click_action || webpushNotif.click_action || '/');
+  const routeMeta = extractRouteMetadata(
+    isDeclarativePush ? { ...raw, data: dataBlock, url: notifBlock.navigate || dataBlock.url } : raw,
+    notifBlock.navigate || notifBlock.click_action || webpushNotif.click_action || '/'
+  );
   const isIncomingCall = dataBlock.type === 'incoming_call' || Boolean(routeMeta.callId);
 
   const title =
@@ -492,41 +584,44 @@ self.addEventListener('push', function(event) {
     (isIncomingCall ? 'Incoming Call' : 'Socium');
 
   const body = notifBlock.body || dataBlock.body || '';
-  const rawTag = webpushNotif.tag || dataBlock.tag || (isIncomingCall ? 'call_' + routeMeta.callId : undefined);
+  const rawTag = notifBlock.tag || webpushNotif.tag || dataBlock.tag || (isIncomingCall ? 'call:' + routeMeta.callId : undefined);
 
   const inferredType =
     dataBlock.type ||
     (isIncomingCall
       ? 'incoming_call'
-      : routeMeta.activityId
-        ? 'activity'
-        : routeMeta.groupChatId
-          ? 'group'
-          : (routeMeta.tab === 'profile' || routeMeta.requesterId)
-            ? 'request'
-            : 'chat');
+      : routeMeta.postId
+        ? 'post'
+        : routeMeta.activityId
+          ? 'activity'
+          : routeMeta.groupChatId
+            ? 'group'
+            : (routeMeta.tab === 'profile' || routeMeta.requesterId)
+              ? 'request'
+              : 'chat');
   const scopeInfo = deriveNotificationScope(routeMeta, { ...dataBlock, type: inferredType }, rawTag);
 
-  // Override per-message UUID tags with a deterministic per-scope tag so iOS/Android/Desktop
-  // collapse notifications per sender, per group, for feed, and for requests instead of leaving
-  // stale duplicate banners in Notification Center (iOS WebKit Bug 280766 breaks .close()).
+  // Deterministic taxonomy tag & groupKey (chat:<sender>, group:<id>, post:<id>, feed:general, connect:<id>, call:<id>)
   const canonicalTag = scopeToTag(scopeInfo) || rawTag;
+  const canonicalGroupKey = (scopeInfo && scopeInfo.groupKey) || cleanRouteId(dataBlock.groupKey) || canonicalTag || '';
   const effectiveRenotify = Boolean(canonicalTag);
 
   let payloadBadge = null;
-  const badgeStr = dataBlock.badge ?? notifBlock.badge;
+  const badgeStr = (isDeclarativePush ? notifBlock.app_badge : undefined) ?? dataBlock.badge ?? notifBlock.badge;
   if (badgeStr !== undefined && badgeStr !== null && badgeStr !== '') {
     const parsed = parseInt(String(badgeStr), 10);
     if (!Number.isNaN(parsed)) payloadBadge = parsed;
   }
 
-  // Display the exact payload title and body immediately (no unread count prefixing)
+  const ios = isIOSWebKit();
+
+  // Strictly display a visible notification on every push event (never call getNotifications/.close inside push).
   const showOptions = {
     body: body,
     icon: webpushNotif.icon || notifBlock.icon || '/icon-192.png',
     badge: '/icon-192.png',
     ...(canonicalTag ? { tag: canonicalTag, renotify: effectiveRenotify } : {}),
-    ...(isIncomingCall ? {
+    ...(isIncomingCall && !ios ? {
       requireInteraction: true,
       vibrate: [500, 200, 500],
       actions: [
@@ -537,9 +632,11 @@ self.addEventListener('push', function(event) {
     data: {
       type: inferredType,
       category: scopeInfo ? scopeInfo.category : '',
-      cleanupKey: scopeInfo ? scopeInfo.cleanupKey : '',
+      groupKey: canonicalGroupKey,
+      cleanupKey: canonicalGroupKey,
       callId: routeMeta.callId,
       activityId: routeMeta.activityId,
+      postId: routeMeta.postId,
       groupChatId: routeMeta.groupChatId,
       chatId: routeMeta.chatId,
       senderId: routeMeta.senderId,
@@ -564,8 +661,11 @@ self.addEventListener('push', function(event) {
         return badgeCountPromise.then(function(badgeCount) {
           if (badgeCount !== null) {
             const nav = typeof navigator !== 'undefined' ? navigator : (self.navigator || null);
-            if (nav && 'setAppBadge' in nav) {
-              return nav.setAppBadge(parseInt(badgeCount, 10)).catch(function() {});
+            const numericBadge = parseInt(badgeCount, 10);
+            if (nav && numericBadge > 0 && 'setAppBadge' in nav) {
+              return nav.setAppBadge(numericBadge).catch(function() {});
+            } else if (nav && numericBadge <= 0 && 'clearAppBadge' in nav) {
+              return nav.clearAppBadge().catch(function() {});
             }
           }
         });

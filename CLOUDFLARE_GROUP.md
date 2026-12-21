@@ -159,8 +159,9 @@ export default {
                   const title = `${sender_name || 'Someone'} in ${group_name || 'Group'}`;
 
                   const groupIdStr = String(group_chat_id || 'unknown');
-                  const collapseTag = `group_${groupIdStr}`.slice(0, 64);
-                  const webpushTopic = `g_${groupIdStr.replace(/[^A-Za-z0-9]/g, '').slice(0, 30)}`;
+                  const collapseTag = `group:${groupIdStr}`.slice(0, 128);
+                  const webpushTopic = `grp_${groupIdStr.replace(/[^A-Za-z0-9]/g, '').slice(0, 28)}`;
+                  const apnsCollapseId = `grp_${groupIdStr.replace(/[^A-Za-z0-9-]/g, '').slice(0, 60)}`;
 
                   // Loop over each token for this user
                   const tokenOperations = recipient.tokens.map(async (token) => {
@@ -190,7 +191,7 @@ export default {
                         },
                         apns: {
                           headers: {
-                            'apns-collapse-id': collapseTag,
+                            'apns-collapse-id': apnsCollapseId,
                             'apns-priority': '10'
                           },
                           payload: {
@@ -204,7 +205,8 @@ export default {
                         data: {
                           type: 'group',
                           category: 'group',
-                          cleanupKey: `group:${groupIdStr}`,
+                          groupKey: collapseTag,
+                          cleanupKey: collapseTag,
                           title: title,
                           body: bodyText,
                           url: `/?chatId=${group_chat_id}`,

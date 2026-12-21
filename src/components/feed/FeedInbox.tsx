@@ -9,7 +9,7 @@ import { rtdb } from '@/src/lib/firebase';
 import { ref, set } from 'firebase/database';
 import { isPostVisibleToUser } from '@/src/lib/visibility';
 import { AudioCallBanner } from '@/src/components/chat/AudioCallBanner';
-import { clearFeedNotifications } from '@/src/lib/notificationCleanup';
+import { clearFeedNotifications, clearPostNotifications } from '@/src/lib/notificationCleanup';
 
 interface FeedInboxProps {
   currentUserId: string;
@@ -37,6 +37,12 @@ export default function FeedInbox({ currentUserId, onBack, onUserClick }: FeedIn
   const [activeComment, setActiveComment] = useState<any | null>(null);
 
   const { feedUnseenCount, setFeedUnseenCount } = useStore();
+
+  useEffect(() => {
+    if (activePost?.id) {
+      clearPostNotifications(activePost.id);
+    }
+  }, [activePost?.id]);
 
   useEffect(() => {
     fetchInboxData();

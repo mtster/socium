@@ -270,10 +270,14 @@ export default {
 
             let title = initiatorName;
             let clickActionUrl = `/?activity_id=${record.id || ''}`;
+            const isPostScoped = (activity_type === 'like' || activity_type === 'comment') && Boolean(post_id);
+            const scopeMeta = isPostScoped
+              ? { category: 'post', postId: String(post_id) }
+              : { category: 'feed', postId: '' };
 
             const tokens = subscriptions.map((s) => s.endpoint);
             console.log(`[PUSH] Dispatching FCM push to ${tokens.length} token(s) for user ${userId}`);
-            await sendFCMMessages(env, tokens, title, body, clickActionUrl, currentUnseenBadge, firebaseToken);
+            await sendFCMMessages(env, tokens, title, body, clickActionUrl, currentUnseenBadge, firebaseToken, scopeMeta);
           } else {
             console.log(`[PUSH] User ${userId} has 0 push_subscriptions in Supabase.`);
           }
@@ -428,9 +432,19 @@ async function deleteDeadFcmToken(env, token) {
 }
 
 // --- FCM Multi-Cast Sender Helper ---
-async function sendFCMMessages(env, tokens, title, body, url, badge, accessToken) {
+async function sendFCMMessages(env, tokens, title, body, url, badge, accessToken, scopeMeta) {
   const fcmUrl = `https://fcm.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/messages:send`;
   const uniqueTokens = Array.from(new Set(tokens));
+
+  const postId = scopeMeta && scopeMeta.category === 'post' && scopeMeta.postId ? String(scopeMeta.postId) : '';
+  const isPost = Boolean(postId);
+  const groupKey = isPost ? `post:${postId}`.slice(0, 128) : 'feed:general';
+  const webpushTopic = isPost
+    ? `post_${postId.replace(/[^A-Za-z0-9]/g, '').slice(0, 27)}`
+    : 'feed_general';
+  const apnsCollapseId = isPost
+    ? `post_${postId.replace(/[^A-Za-z0-9-]/g, '').slice(0, 59)}`
+    : 'feed_general';
   
   for (const tokenTarget of uniqueTokens) {
     let activityId = '';
@@ -444,9 +458,11 @@ async function sendFCMMessages(env, tokens, title, body, url, badge, accessToken
         token: tokenTarget,
         notification: { title, body },
         data: {
-          type: 'activity',
-          category: 'feed',
-          cleanupKey: 'feed',
+          type: isPost ? 'post' : 'activity',
+          category: isPost ? 'post' : 'feed',
+          groupKey,
+          cleanupKey: groupKey,
+          ...(isPost ? { postId } : {}),
           activityId,
           url,
           badge: String(badge)
@@ -454,23 +470,23 @@ async function sendFCMMessages(env, tokens, title, body, url, badge, accessToken
         webpush: {
           headers: {
             Urgency: 'high',
-            Topic: 'feed'
+            Topic: webpushTopic
           },
           notification: {
             badge: '/icon-192.png',
             icon: '/icon-192.png',
-            tag: 'feed',
+            tag: groupKey,
             renotify: true,
             click_action: url
           }
         },
         android: {
           priority: 'high',
-          collapseKey: 'feed'
+          collapseKey: groupKey
         },
         apns: {
           headers: {
-            'apns-collapse-id': 'feed',
+            'apns-collapse-id': apnsCollapseId,
             'apns-priority': '10'
           },
           payload: {

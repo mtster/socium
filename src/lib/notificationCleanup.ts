@@ -2,14 +2,34 @@ export type NotificationCleanupScope =
   | { kind: 'call'; callId: string }
   | { kind: 'group'; groupChatId: string }
   | { kind: 'dm'; peerId: string }
+  | { kind: 'post'; postId: string }
   | { kind: 'feed' }
-  | { kind: 'request' };
+  | { kind: 'request'; requesterId?: string };
 
 function cleanId(val: unknown): string {
   if (val === null || val === undefined) return '';
   const str = String(val).trim();
   if (!str || str === 'null' || str === 'undefined' || str === 'false') return '';
   return str;
+}
+
+export function scopeToGroupKey(scope: NotificationCleanupScope): string {
+  switch (scope.kind) {
+    case 'dm':
+      return `chat:${cleanId(scope.peerId)}`;
+    case 'group':
+      return `group:${cleanId(scope.groupChatId)}`;
+    case 'post':
+      return `post:${cleanId(scope.postId)}`;
+    case 'feed':
+      return 'feed:general';
+    case 'request': {
+      const rid = cleanId(scope.requesterId);
+      return rid ? `connect:${rid}` : '';
+    }
+    case 'call':
+      return `call:${cleanId(scope.callId)}`;
+  }
 }
 
 function parseNotificationMeta(notification: Notification) {
@@ -28,6 +48,11 @@ function parseNotificationMeta(notification: Notification) {
     rawData.activityId || rawData.activity_id ||
     nested.activityId || nested.activity_id ||
     fcmData.activityId || fcmData.activity_id
+  );
+  let postId = cleanId(
+    rawData.postId || rawData.post_id ||
+    nested.postId || nested.post_id ||
+    fcmData.postId || fcmData.post_id
   );
   let groupChatId = cleanId(
     rawData.groupChatId || rawData.group_chat_id || rawData.groupId || rawData.group_id ||
@@ -52,10 +77,11 @@ function parseNotificationMeta(notification: Notification) {
   let tab = cleanId(rawData.tab || nested.tab || fcmData.tab);
   const type = cleanId(rawData.type || nested.type || fcmData.type).toLowerCase();
   const category = cleanId(rawData.category || nested.category || fcmData.category).toLowerCase();
+  const groupKey = cleanId(rawData.groupKey || nested.groupKey || fcmData.groupKey);
   const cleanupKey = cleanId(rawData.cleanupKey);
   const tag = cleanId(notification.tag);
 
-  const rawUrl = cleanId(rawData.url || nested.url || fcmData.url);
+  const rawUrl = cleanId(rawData.url || rawData.navigate || nested.url || fcmData.url);
   if (rawUrl && typeof window !== 'undefined') {
     try {
       const parsed = new URL(rawUrl, window.location.origin);
@@ -73,7 +99,11 @@ function parseNotificationMeta(notification: Notification) {
       }
       if (!callId) callId = cleanId(parsed.searchParams.get('incoming_call'));
       if (!activityId) activityId = cleanId(parsed.searchParams.get('activity_id'));
+      if (!postId) postId = cleanId(parsed.searchParams.get('post_id') || parsed.searchParams.get('postId'));
       if (!tab) tab = cleanId(parsed.searchParams.get('tab'));
+      if (!requesterId) {
+        requesterId = cleanId(parsed.searchParams.get('requester_id') || parsed.searchParams.get('requesterId'));
+      }
       if (!groupChatId) {
         groupChatId = cleanId(
           parsed.searchParams.get('groupChatId') ||
@@ -99,6 +129,7 @@ function parseNotificationMeta(notification: Notification) {
   return {
     callId,
     activityId,
+    postId,
     groupChatId,
     chatId,
     senderId,
@@ -106,6 +137,7 @@ function parseNotificationMeta(notification: Notification) {
     tab,
     type,
     category,
+    groupKey,
     cleanupKey,
     tag,
   };
@@ -117,16 +149,30 @@ function matchesScope(notification: Notification, scope: NotificationCleanupScop
   if (scope.kind === 'call') {
     const id = cleanId(scope.callId);
     if (!id) return false;
-    return meta.callId === id || meta.cleanupKey === `call:${id}` || meta.tag === `call_${id}`;
+    return (
+      meta.callId === id ||
+      meta.groupKey === `call:${id}` ||
+      meta.cleanupKey === `call:${id}` ||
+      meta.tag === `call:${id}` ||
+      meta.tag === `call_${id}`
+    );
   }
 
   if (scope.kind === 'group') {
     const id = cleanId(scope.groupChatId);
     if (!id) return false;
-    if (meta.callId || meta.activityId || meta.category === 'feed' || meta.category === 'request' || meta.category === 'dm') {
+    if (meta.callId || meta.activityId || meta.postId || meta.category === 'feed' || meta.category === 'post' || meta.category === 'request' || meta.category === 'dm') {
       return false;
     }
-    if (meta.cleanupKey === `group:${id}` || meta.groupChatId === id) return true;
+    if (
+      meta.groupKey === `group:${id}` ||
+      meta.cleanupKey === `group:${id}` ||
+      meta.tag === `group:${id}` ||
+      meta.tag === `group_${id}` ||
+      meta.groupChatId === id
+    ) {
+      return true;
+    }
     // Legacy group pushes carried group id in ?chatId=<groupId> without groupChatId
     return !meta.groupChatId && meta.chatId === id;
   }
@@ -134,30 +180,71 @@ function matchesScope(notification: Notification, scope: NotificationCleanupScop
   if (scope.kind === 'dm') {
     const id = cleanId(scope.peerId);
     if (!id) return false;
-    if (meta.callId || meta.activityId || meta.groupChatId) return false;
-    if (meta.category === 'feed' || meta.category === 'request' || meta.category === 'group' || meta.type === 'group') {
+    if (meta.callId || meta.activityId || meta.postId || meta.groupChatId) return false;
+    if (meta.category === 'feed' || meta.category === 'post' || meta.category === 'request' || meta.category === 'group' || meta.type === 'group') {
       return false;
     }
-    if (meta.cleanupKey === `dm:${id}`) return true;
+    if (
+      meta.groupKey === `chat:${id}` ||
+      meta.cleanupKey === `dm:${id}` ||
+      meta.cleanupKey === `chat:${id}` ||
+      meta.tag === `chat:${id}` ||
+      meta.tag === `dm_${id}`
+    ) {
+      return true;
+    }
     // Guard against legacy group pushes where chatId=groupId and senderId=memberId
     if (meta.chatId && meta.chatId !== id) return false;
     return meta.senderId === id || meta.chatId === id;
   }
 
-  if (scope.kind === 'feed') {
+  if (scope.kind === 'post') {
+    const id = cleanId(scope.postId);
+    if (!id) return false;
     return (
+      meta.groupKey === `post:${id}` ||
+      meta.cleanupKey === `post:${id}` ||
+      meta.tag === `post:${id}` ||
+      meta.postId === id
+    );
+  }
+
+  if (scope.kind === 'feed') {
+    if (meta.callId || meta.groupChatId || meta.chatId || meta.senderId || meta.requesterId) {
+      return false;
+    }
+    // Do not wipe post-specific notifications (post:<post_id>) when clearing general feed activity
+    if (meta.postId || meta.groupKey.startsWith('post:') || meta.tag.startsWith('post:')) {
+      return false;
+    }
+    return (
+      meta.groupKey === 'feed:general' ||
+      meta.tag === 'feed:general' ||
+      meta.tag === 'feed' ||
+      meta.cleanupKey === 'feed' ||
+      meta.cleanupKey === 'feed:general' ||
       meta.category === 'feed' ||
       meta.type === 'activity' ||
-      meta.cleanupKey === 'feed' ||
       Boolean(meta.activityId)
     );
   }
 
   if (scope.kind === 'request') {
-    if (meta.callId || meta.groupChatId || meta.chatId || meta.senderId || meta.activityId) {
+    if (meta.callId || meta.groupChatId || meta.chatId || meta.senderId || meta.activityId || meta.postId) {
       return false;
     }
+    const targetRequester = cleanId(scope.requesterId);
+    if (targetRequester) {
+      return (
+        meta.groupKey === `connect:${targetRequester}` ||
+        meta.cleanupKey === `connect:${targetRequester}` ||
+        meta.tag === `connect:${targetRequester}` ||
+        meta.requesterId === targetRequester
+      );
+    }
     return (
+      meta.groupKey.startsWith('connect:') ||
+      meta.tag.startsWith('connect:') ||
       meta.category === 'request' ||
       meta.type === 'request' ||
       meta.cleanupKey === 'request' ||
@@ -170,37 +257,38 @@ function matchesScope(notification: Notification, scope: NotificationCleanupScop
 }
 
 /**
- * Cleans up stale OS notification banners for a specific scope (DM thread,
- * group chat, feed inbox, connection requests, or call) without touching
- * unrelated unread notifications.
+ * Context-scoped notification dismissal across iOS 16.4–26+, Android, and desktop.
  *
- * Uses both a Service Worker postMessage AND a direct getNotifications() sweep
- * with NO tag filter for maximum reliability on iOS WebKit PWAs.
+ * Key iOS / WebKit compliance guarantees:
+ * - Never guarded behind Notification.permission === 'granted' (Apple Dev Forums #742877).
+ * - Uses navigator.serviceWorker.getRegistration() so it never hangs on .ready if no SW exists.
+ * - Executes BOTH a Service Worker postMessage AND an unfiltered registration.getNotifications()
+ *   sweep to work around WebKit Bug #258922 (same-tag stacking).
  */
 export async function clearNotificationsByScope(scope: NotificationCleanupScope): Promise<void> {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
 
   try {
-    const reg = await navigator.serviceWorker.ready;
+    const reg = await navigator.serviceWorker.getRegistration();
     if (!reg) return;
 
+    const groupKey = scopeToGroupKey(scope);
     const targets = new Set<ServiceWorker>();
     if (reg.active) targets.add(reg.active);
     if (navigator.serviceWorker.controller) targets.add(navigator.serviceWorker.controller);
     targets.forEach((worker) => {
       try {
-        worker.postMessage({ type: 'CLEAR_NOTIFICATIONS', scope });
+        worker.postMessage({ type: 'CLEAR_NOTIFICATIONS', scope, groupKey });
       } catch {}
     });
 
     if (typeof reg.getNotifications === 'function') {
       const all = await reg.getNotifications();
-      for (const n of all) {
-        if (matchesScope(n, scope)) {
-          try {
-            n.close();
-          } catch {}
-        }
+      const matching = all.filter((n) => matchesScope(n, scope));
+      for (const n of matching) {
+        try {
+          n.close();
+        } catch {}
       }
     }
   } catch {
@@ -216,12 +304,19 @@ export function clearChatNotifications(chatId: string, isGroup: boolean): Promis
   );
 }
 
+export function clearPostNotifications(postId: string): Promise<void> {
+  const id = cleanId(postId);
+  if (!id) return Promise.resolve();
+  return clearNotificationsByScope({ kind: 'post', postId: id });
+}
+
 export function clearFeedNotifications(): Promise<void> {
   return clearNotificationsByScope({ kind: 'feed' });
 }
 
-export function clearRequestNotifications(): Promise<void> {
-  return clearNotificationsByScope({ kind: 'request' });
+export function clearRequestNotifications(requesterId?: string): Promise<void> {
+  const id = cleanId(requesterId);
+  return clearNotificationsByScope(id ? { kind: 'request', requesterId: id } : { kind: 'request' });
 }
 
 export function clearCallNotifications(callId: string): Promise<void> {

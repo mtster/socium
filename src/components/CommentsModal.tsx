@@ -7,6 +7,7 @@ import { formatDate, cn, renderClickableAndMentionText, extractMentionedUserIds 
 import { Profile, Post } from '@/src/types';
 import { logFeedActivity } from '@/src/lib/feed';
 import MentionEditor from './MentionEditor';
+import { clearPostNotifications } from '@/src/lib/notificationCleanup';
 
 interface CommentsModalProps {
   post: Post;
@@ -32,6 +33,7 @@ export default function CommentsModal({ post, currentUserId, onClose, onCommentA
   }, []);
 
   useEffect(() => {
+    clearPostNotifications(post.id);
     fetchComments();
   }, [post.id]);
 

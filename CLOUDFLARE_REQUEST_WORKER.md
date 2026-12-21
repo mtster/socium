@@ -186,6 +186,11 @@ export default {
         } catch {}
       }
 
+      const reqIdStr = String(requester_id || 'unknown');
+      const groupKey = `connect:${reqIdStr}`.slice(0, 128);
+      const webpushTopic = `conn_${reqIdStr.replace(/[^A-Za-z0-9]/g, '').slice(0, 27)}`;
+      const apnsCollapseId = `conn_${reqIdStr.replace(/[^A-Za-z0-9-]/g, '').slice(0, 59)}`;
+
       // 4. Concurrently send push requests for tokens
       const pushOperations = recipient_tokens.map(async (recipient) => {
         const tokenOperations = recipient.tokens.map(async (token) => {
@@ -199,20 +204,20 @@ export default {
               webpush: {
                 headers: {
                   Urgency: 'high',
-                  Topic: 'request'
+                  Topic: webpushTopic
                 },
                 notification: {
-                  tag: 'request',
+                  tag: groupKey,
                   renotify: true
                 }
               },
               android: {
                 priority: 'high',
-                collapseKey: 'request'
+                collapseKey: groupKey
               },
               apns: {
                 headers: {
-                  'apns-collapse-id': 'request',
+                  'apns-collapse-id': apnsCollapseId,
                   'apns-priority': '10'
                 },
                 payload: {
@@ -224,7 +229,8 @@ export default {
               data: {
                 type: 'request',
                 category: 'request',
-                cleanupKey: 'request',
+                groupKey: groupKey,
+                cleanupKey: groupKey,
                 title: 'Connection Request',
                 body: `${sender_name || 'Someone'} wants to connect with you`,
                 url: '/?tab=profile',
