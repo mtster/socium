@@ -9,6 +9,7 @@ import { rtdb } from '@/src/lib/firebase';
 import { ref, set } from 'firebase/database';
 import { isPostVisibleToUser } from '@/src/lib/visibility';
 import { AudioCallBanner } from '@/src/components/chat/AudioCallBanner';
+import { clearFeedNotifications } from '@/src/lib/notificationCleanup';
 
 interface FeedInboxProps {
   currentUserId: string;
@@ -39,11 +40,19 @@ export default function FeedInbox({ currentUserId, onBack, onUserClick }: FeedIn
 
   useEffect(() => {
     fetchInboxData();
+    clearFeedNotifications();
     if (rtdb && currentUserId) {
       set(ref(rtdb, `feed/${currentUserId}`), "").catch((err) => {
         console.warn("Failed to clear RTDB feed node on inbox open:", err);
       });
     }
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        clearFeedNotifications();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, [currentUserId]);
 
   useEffect(() => {

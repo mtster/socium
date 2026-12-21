@@ -11,6 +11,7 @@ import {
 } from '@/src/lib/videoCompression';
 import { videoLog } from '@/src/lib/videoLogger';
 import { useStore } from '@/src/store/useStore';
+import { clearChatNotifications } from '@/src/lib/notificationCleanup';
 
 export function useChatRoom(currentUserId: string, activeChat: ChatListItemType) {
   const [messages, setMessages] = useState<any[]>([]);
@@ -280,10 +281,12 @@ export function useChatRoom(currentUserId: string, activeChat: ChatListItemType)
 
     setChatLocation(currentUserId, activeChat.id);
     (window as any).currentChatUserId = activeChat.id;
+    clearChatNotifications(activeChat.id, Boolean(activeChat.isGroup));
     
     const handleVisChange = () => { 
       if (document.visibilityState === 'visible') {
         setChatLocation(currentUserId, activeChat.id);
+        clearChatNotifications(activeChat.id, Boolean(activeChat.isGroup));
         fetchMessages();
       }
     };

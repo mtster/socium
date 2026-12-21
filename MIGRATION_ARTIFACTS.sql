@@ -477,7 +477,7 @@ BEGIN
     'user_id', v_artifact.user_id,
     'lat', v_artifact.lat,
     'lng', v_artifact.lng,
-    'visibility_mode', v_artifact.visibility_mode,
+    'visibility_mode', CASE WHEN v_artifact.user_id = v_viewer_id THEN v_artifact.visibility_mode ELSE NULL END,
     'audience', CASE WHEN v_artifact.user_id = v_viewer_id THEN v_artifact.audience ELSE NULL END,
     'is_geo_locked', v_artifact.is_geo_locked,
     'unlock_radius_meters', v_artifact.unlock_radius_meters,

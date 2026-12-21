@@ -164,16 +164,141 @@ function getBadgeCount() {
   });
 }
 
+function deriveNotificationScope(meta, rawData, fallbackTag) {
+  const dataObj = (rawData && typeof rawData === 'object') ? rawData : {};
+  const explicitCategory = cleanRouteId(dataObj.category).toLowerCase();
+  const explicitType = cleanRouteId(dataObj.type).toLowerCase();
+  const tag = cleanRouteId(fallbackTag);
+
+  if (meta.callId) {
+    return { kind: 'call', callId: meta.callId, category: 'call', cleanupKey: 'call:' + meta.callId };
+  }
+  if (meta.groupChatId || explicitCategory === 'group' || explicitType === 'group') {
+    const gid = meta.groupChatId || meta.chatId;
+    if (gid) {
+      return { kind: 'group', groupChatId: gid, category: 'group', cleanupKey: 'group:' + gid };
+    }
+  }
+  if (meta.activityId || explicitCategory === 'feed' || explicitType === 'activity') {
+    return { kind: 'feed', category: 'feed', cleanupKey: 'feed' };
+  }
+  if ((explicitCategory === 'request' || explicitType === 'request' || meta.requesterId || meta.tab === 'profile') &&
+      !meta.groupChatId && !meta.chatId && !meta.senderId) {
+    return { kind: 'request', category: 'request', cleanupKey: 'request' };
+  }
+  if (meta.senderId || meta.chatId) {
+    const peerId = meta.chatId || meta.senderId;
+    return { kind: 'dm', peerId: peerId, category: 'dm', cleanupKey: 'dm:' + peerId };
+  }
+  if (tag && tag.indexOf('call_') === 0) {
+    const cid = tag.slice(5);
+    return { kind: 'call', callId: cid, category: 'call', cleanupKey: 'call:' + cid };
+  }
+  return null;
+}
+
+function notificationMatchesScope(notification, scope) {
+  if (!notification || !scope || !scope.kind) return false;
+  const dataObj = (notification.data && typeof notification.data === 'object') ? notification.data : {};
+  const meta = extractRouteMetadata(dataObj, '/');
+  const category = cleanRouteId(dataObj.category).toLowerCase();
+  const type = cleanRouteId(dataObj.type).toLowerCase();
+  const cleanupKey = cleanRouteId(dataObj.cleanupKey);
+  const tag = cleanRouteId(notification.tag);
+
+  if (scope.kind === 'call') {
+    const id = cleanRouteId(scope.callId);
+    if (!id) return false;
+    return meta.callId === id || cleanupKey === 'call:' + id || tag === 'call_' + id;
+  }
+
+  if (scope.kind === 'group') {
+    const id = cleanRouteId(scope.groupChatId);
+    if (!id) return false;
+    if (meta.callId || meta.activityId || category === 'feed' || category === 'request' || category === 'dm') {
+      return false;
+    }
+    if (cleanupKey === 'group:' + id || meta.groupChatId === id) return true;
+    // Catch legacy group pushes where only chatId=<groupId> was set
+    return !meta.groupChatId && meta.chatId === id;
+  }
+
+  if (scope.kind === 'dm') {
+    const id = cleanRouteId(scope.peerId);
+    if (!id) return false;
+    if (meta.callId || meta.activityId || meta.groupChatId) return false;
+    if (category === 'feed' || category === 'request' || category === 'group' || type === 'group') {
+      return false;
+    }
+    if (cleanupKey === 'dm:' + id) return true;
+    // Guard against legacy group pushes where chatId=groupId and senderId=memberId
+    if (meta.chatId && meta.chatId !== id) return false;
+    return meta.senderId === id || meta.chatId === id;
+  }
+
+  if (scope.kind === 'feed') {
+    return (
+      category === 'feed' ||
+      type === 'activity' ||
+      cleanupKey === 'feed' ||
+      Boolean(meta.activityId)
+    );
+  }
+
+  if (scope.kind === 'request') {
+    if (meta.callId || meta.groupChatId || meta.chatId || meta.senderId || meta.activityId) {
+      return false;
+    }
+    return (
+      category === 'request' ||
+      type === 'request' ||
+      cleanupKey === 'request' ||
+      Boolean(meta.requesterId) ||
+      meta.tab === 'profile'
+    );
+  }
+
+  return false;
+}
+
+function closeNotificationsByScope(scope) {
+  if (!scope || !self.registration || !self.registration.getNotifications) {
+    return Promise.resolve();
+  }
+  // Deliberately call getNotifications() with NO tag filter for iOS WebKit compatibility
+  return self.registration.getNotifications()
+    .then(function(list) {
+      list.forEach(function(n) {
+        if (notificationMatchesScope(n, scope)) {
+          try { n.close(); } catch (_) {}
+        }
+      });
+    })
+    .catch(function() {});
+}
+
 function closeNotificationsByTag(tag) {
   if (!tag || !self.registration || !self.registration.getNotifications) {
     return Promise.resolve();
   }
-  return self.registration.getNotifications({ tag: tag })
+  return self.registration.getNotifications()
     .then(function(list) {
-      list.forEach(function(n) { n.close(); });
+      list.forEach(function(n) {
+        if (n.tag === tag) {
+          try { n.close(); } catch (_) {}
+        }
+      });
     })
     .catch(function() {});
 }
+
+self.addEventListener('message', function(event) {
+  const msg = event && event.data;
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'CLEAR_NOTIFICATIONS' && msg.scope) {
+    event.waitUntil(closeNotificationsByScope(msg.scope));
+  }
+});
 
 function extractRouteMetadata(container, rawFallbackUrl) {
   const dataNode = (container && typeof container === 'object') ? container : {};
@@ -337,6 +462,19 @@ self.addEventListener('push', function(event) {
       ? notifBlock.renotify
       : Boolean(tag);
 
+  const inferredType =
+    dataBlock.type ||
+    (isIncomingCall
+      ? 'incoming_call'
+      : routeMeta.activityId
+        ? 'activity'
+        : routeMeta.groupChatId
+          ? 'group'
+          : (routeMeta.tab === 'profile' || routeMeta.requesterId)
+            ? 'request'
+            : 'chat');
+  const scopeInfo = deriveNotificationScope(routeMeta, { ...dataBlock, type: inferredType }, tag);
+
   const showOptions = {
     body: body,
     icon: webpushNotif.icon || notifBlock.icon || '/icon-192.png',
@@ -351,7 +489,9 @@ self.addEventListener('push', function(event) {
       ]
     } : {}),
     data: {
-      type: dataBlock.type || (isIncomingCall ? 'incoming_call' : routeMeta.activityId ? 'activity' : (routeMeta.tab === 'profile' || routeMeta.requesterId) ? 'request' : 'chat'),
+      type: inferredType,
+      category: scopeInfo ? scopeInfo.category : '',
+      cleanupKey: scopeInfo ? scopeInfo.cleanupKey : '',
       callId: routeMeta.callId,
       activityId: routeMeta.activityId,
       groupChatId: routeMeta.groupChatId,
@@ -513,7 +653,12 @@ self.addEventListener('notificationclick', function(event) {
     timestamp: Date.now()
   };
 
-  // Start storage persistence immediately in parallel WITHOUT blocking clients.matchAll / openWindow!
+  // Sweep all stale banners belonging to the clicked scope (e.g., all 7 DMs from User A,
+  // or all feed notifications, or all messages in Group G) without touching unrelated threads.
+  const clickedScope = deriveNotificationScope(meta, dataNode, event.notification.tag);
+  const cleanupPromise = clickedScope ? closeNotificationsByScope(clickedScope) : Promise.resolve();
+
+  // Start storage persistence and stale cleanup immediately in parallel WITHOUT blocking matchAll/openWindow!
   const persistPromise = persistNotificationRoute(routeData);
 
   const clientActionPromise = clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async function(windowClients) {
@@ -548,5 +693,5 @@ self.addEventListener('notificationclick', function(event) {
     }
   });
 
-  event.waitUntil(Promise.all([persistPromise, clientActionPromise]));
+  event.waitUntil(Promise.all([persistPromise, cleanupPromise, clientActionPromise]));
 });

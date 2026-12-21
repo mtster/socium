@@ -52,6 +52,7 @@ let profileConnectionsCache: Record<string, any[]> = {};
 let profileConnectionsTime: Record<string, number> = {};
 
 import { useStore } from '../store/useStore';
+import { clearRequestNotifications } from '@/src/lib/notificationCleanup';
 
 export default function ProfileView({ profile, posts, isOwnProfile, currentUserId, onUserClick, onDeletePost, onLikePost, onRefetch, hasMorePosts = false, isLoadingMorePosts = false, onLoadMorePosts, preloadedConnections }: ProfileViewProps) {
   const prefersReducedMotion = useReducedMotion();
@@ -122,8 +123,11 @@ export default function ProfileView({ profile, posts, isOwnProfile, currentUserI
   const activeConnSearchIdRef = useRef(0);
 
   useEffect(() => {
-    if (showRequestsSlide && isOwnProfile && currentUserId && markPendingRequestsAsSeen) {
-      markPendingRequestsAsSeen(currentUserId);
+    if (showRequestsSlide && isOwnProfile && currentUserId) {
+      clearRequestNotifications();
+      if (markPendingRequestsAsSeen) {
+        markPendingRequestsAsSeen(currentUserId);
+      }
     }
   }, [showRequestsSlide, isOwnProfile, currentUserId, markPendingRequestsAsSeen]);
   

@@ -212,8 +212,12 @@ export default function ArtifactDetailSheet({
                         <p className="text-sm font-semibold text-white truncate">{authorName}</p>
                         <div className="flex items-center gap-1.5 text-[11px] text-white/45 tabular-nums">
                           <span>{formatRelativeTime(detail.created_at)}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{formatArtifactVisibilityLabel(detail.visibility_mode, detail.audience)}</span>
+                          {isOwner && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{formatArtifactVisibilityLabel(detail.visibility_mode, detail.audience)}</span>
+                            </>
+                          )}
                           {distanceLabel && (
                             <>
                               <span aria-hidden="true">·</span>

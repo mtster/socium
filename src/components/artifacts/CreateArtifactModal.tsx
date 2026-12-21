@@ -170,7 +170,6 @@ export default function CreateArtifactModal({
           .eq('user_id', userId);
 
         if (error) throw error;
-        toast.success('Artifact updated');
         onSaved({ lat: editingArtifact.lat, lng: editingArtifact.lng, id: editingArtifact.id });
       } else {
         const { data, error } = await supabase
@@ -190,7 +189,6 @@ export default function CreateArtifactModal({
           .single();
 
         if (error) throw error;
-        toast.success(isGeoLocked ? 'Geo-locked artifact placed' : 'Artifact placed');
         onSaved({ lat: data.lat, lng: data.lng, id: data.id });
       }
 

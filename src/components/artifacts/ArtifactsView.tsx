@@ -76,8 +76,12 @@ function loadUnifiedMapStyle(initialTheme: MapTheme): Promise<maplibregl.StyleSp
       })
       .then((raw: maplibregl.StyleSpecification) => {
         const removedDashedLayers = new Set([
+          'highway_path',
+          'railway_transit',
           'railway_transit_dashline',
+          'railway_minor',
           'railway_minor_dashline',
+          'railway',
           'railway_dashline',
         ]);
         const layers = (Array.isArray(raw.layers) ? raw.layers : [])
@@ -779,6 +783,12 @@ export default function ArtifactsView({
     markersRef.current = [];
 
     items.forEach((item) => {
+      // Static wrapper div owned by MapLibre's inline transform positioning.
+      // Never put transition-transform or active:scale-* on this root element,
+      // otherwise tapping twitches the pin and can drop click events on mobile WebKit.
+      const markerRoot = document.createElement('div');
+      markerRoot.className = 'relative flex items-center justify-center';
+
       if (item.kind === 'cluster') {
         const cluster = item as ArtifactClusterItem;
         const size = cluster.count >= 100 ? 48 : cluster.count >= 20 ? 44 : 38;
@@ -789,16 +799,17 @@ export default function ArtifactsView({
         btn.style.width = `${size}px`;
         btn.style.height = `${size}px`;
         btn.className =
-          'relative rounded-full bg-black/85 border border-white/35 backdrop-blur-md text-white text-xs font-semibold tabular-nums flex items-center justify-center shadow-[0_6px_22px_rgba(0,0,0,0.75)] active:scale-95 transition-transform cursor-pointer';
+          'relative rounded-full bg-black/85 border border-white/35 backdrop-blur-md text-white text-xs font-semibold tabular-nums flex items-center justify-center shadow-[0_6px_22px_rgba(0,0,0,0.75)] touch-manipulation active:scale-95 transition-transform cursor-pointer';
 
         const countSpan = document.createElement('span');
+        countSpan.className = 'pointer-events-none';
         countSpan.textContent = formatClusterCount(cluster.count);
         btn.appendChild(countSpan);
 
         if (cluster.has_locked) {
           const lockBadge = document.createElement('div');
           lockBadge.className =
-            'absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-zinc-950 border border-white/35 flex items-center justify-center text-white/90';
+            'absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-zinc-950 border border-white/35 flex items-center justify-center text-white/90 pointer-events-none';
           lockBadge.appendChild(createLockSvgElement(false, 9));
           btn.appendChild(lockBadge);
         }
@@ -830,7 +841,9 @@ export default function ArtifactsView({
           }
         });
 
-        const marker = new maplibregl.Marker({ element: btn, anchor: 'center' })
+        markerRoot.appendChild(btn);
+
+        const marker = new maplibregl.Marker({ element: markerRoot, anchor: 'center' })
           .setLngLat([cluster.lng, cluster.lat])
           .addTo(map);
         markersRef.current.push(marker);
@@ -845,16 +858,15 @@ export default function ArtifactsView({
           pin.is_geo_locked && !pin.is_unlocked ? 'Locked artifact' : `Artifact by ${authorName}`
         );
 
-        let rootEl: HTMLElement = btn;
-
         if (pin.is_geo_locked && !pin.is_unlocked) {
           btn.className =
-            'relative w-9 h-9 rounded-full bg-zinc-950/92 border border-white/30 backdrop-blur-md text-white/90 flex items-center justify-center shadow-[0_6px_18px_rgba(0,0,0,0.85)] active:scale-95 transition-transform cursor-pointer';
+            'relative w-9 h-9 rounded-full bg-zinc-950/92 border border-white/30 backdrop-blur-md text-white/90 flex items-center justify-center shadow-[0_6px_18px_rgba(0,0,0,0.85)] touch-manipulation active:scale-95 transition-transform cursor-pointer';
           btn.appendChild(createLockSvgElement(false, 15));
+          markerRoot.appendChild(btn);
         } else {
           btn.className = isOwn
-            ? 'relative w-9 h-9 rounded-full overflow-hidden bg-zinc-900 border-2 border-white shadow-[0_6px_18px_rgba(0,0,0,0.8)] flex items-center justify-center active:scale-95 transition-transform cursor-pointer'
-            : 'relative w-9 h-9 rounded-full overflow-hidden bg-zinc-900 border border-white/65 shadow-[0_6px_18px_rgba(0,0,0,0.8)] flex items-center justify-center active:scale-95 transition-transform cursor-pointer';
+            ? 'relative w-9 h-9 rounded-full overflow-hidden bg-zinc-900 border-2 border-white shadow-[0_6px_18px_rgba(0,0,0,0.8)] flex items-center justify-center touch-manipulation active:scale-95 transition-transform cursor-pointer'
+            : 'relative w-9 h-9 rounded-full overflow-hidden bg-zinc-900 border border-white/65 shadow-[0_6px_18px_rgba(0,0,0,0.8)] flex items-center justify-center touch-manipulation active:scale-95 transition-transform cursor-pointer';
 
           if (pin.author?.avatar_url && isValidHttpUrl(pin.author.avatar_url)) {
             const img = document.createElement('img');
@@ -870,18 +882,14 @@ export default function ArtifactsView({
             btn.appendChild(initial);
           }
 
-          if (pin.is_geo_locked && pin.is_unlocked) {
-            const wrap = document.createElement('div');
-            wrap.className = 'relative flex items-center justify-center';
-            wrap.appendChild(btn);
+          markerRoot.appendChild(btn);
 
+          if (pin.is_geo_locked && pin.is_unlocked) {
             const unlockBadge = document.createElement('div');
             unlockBadge.className =
               'absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-white text-black border border-black flex items-center justify-center pointer-events-none';
             unlockBadge.appendChild(createLockSvgElement(true, 9));
-            wrap.appendChild(unlockBadge);
-
-            rootEl = wrap;
+            markerRoot.appendChild(unlockBadge);
           }
         }
 
@@ -890,7 +898,7 @@ export default function ArtifactsView({
           setSelectedArtifactId(pin.id);
         });
 
-        const marker = new maplibregl.Marker({ element: rootEl, anchor: 'center' })
+        const marker = new maplibregl.Marker({ element: markerRoot, anchor: 'center' })
           .setLngLat([pin.lng, pin.lat])
           .addTo(map);
         markersRef.current.push(marker);
