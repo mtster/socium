@@ -181,7 +181,7 @@ export default {
                             renotify: true
                           },
                           fcm_options: {
-                            link: `/chat/${group_chat_id}?type=group`
+                            link: `/?chatId=${group_chat_id}`
                           }
                         },
                         android: {
@@ -207,7 +207,7 @@ export default {
                           cleanupKey: `group:${groupIdStr}`,
                           title: title,
                           body: bodyText,
-                          url: `/chat/${group_chat_id}?type=group`,
+                          url: `/?chatId=${group_chat_id}`,
                           groupChatId: group_chat_id || "",
                           senderId: (payload.record ? payload.record.sender_id : payload.sender_id) || ""
                         }

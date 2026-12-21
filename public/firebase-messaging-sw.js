@@ -132,7 +132,7 @@ function sendMessageWithAck(targetClient, msg, timeoutMs) {
     }
 
     broadcastRouteMessage(msg);
-    setTimeout(function() { done(false); }, timeoutMs || 800);
+    setTimeout(function() { done(false); }, timeoutMs || 350);
   });
 }
 
@@ -379,20 +379,14 @@ function extractRouteMetadata(container, rawFallbackUrl) {
   let tab = cleanRouteId(dataNode.tab || nestedData.tab || fcmNode.tab);
   let requesterId = cleanRouteId(dataNode.requesterId || dataNode.requester_id || nestedData.requesterId || fcmNode.requesterId);
 
-  const explicitType = cleanRouteId(dataNode.type || nestedData.type || fcmNode.type).toLowerCase();
-  const explicitCategory = cleanRouteId(dataNode.category || nestedData.category || fcmNode.category).toLowerCase();
-  const explicitChatKind = cleanRouteId(dataNode.chatKind || nestedData.chatKind || fcmNode.chatKind).toLowerCase();
-
   try {
     const parsedUrl = new URL(String(rawUrl), self.location.origin);
     const pathMatch = parsedUrl.pathname.match(/^\/chat\/([^/?#]+)$/);
     if (pathMatch && pathMatch[1]) {
       const pathId = cleanRouteId(decodeURIComponent(pathMatch[1]));
-      const pathType = cleanRouteId(parsedUrl.searchParams.get('type')).toLowerCase();
+      const pathType = parsedUrl.searchParams.get('type');
       if (pathType === 'group' && !groupChatId) {
         groupChatId = pathId;
-      } else if (pathType === 'dm' && !senderId) {
-        senderId = pathId;
       } else if (!genericChatId && !groupChatId && !senderId) {
         genericChatId = pathId;
       }
@@ -434,30 +428,13 @@ function extractRouteMetadata(container, rawFallbackUrl) {
     fcmNotif.title
   );
 
-  // Resolve unambiguous chat kind so DM notifications never fall back to slow 'auto' lookups
-  let chatKind = '';
-  if (groupChatId || explicitChatKind === 'group' || explicitCategory === 'group' || explicitType === 'group') {
-    chatKind = 'group';
-  } else if (
-    explicitChatKind === 'dm' ||
-    explicitCategory === 'dm' ||
-    explicitType === 'chat' ||
-    (senderId && !groupChatId && (!genericChatId || genericChatId === senderId))
-  ) {
-    chatKind = 'dm';
-  }
-
   let absoluteUrl = self.location.origin + '/';
   if (callId) {
     absoluteUrl = new URL('/?incoming_call=' + encodeURIComponent(callId), self.location.origin).href;
   } else if (activityId) {
     absoluteUrl = new URL('/?activity_id=' + encodeURIComponent(activityId), self.location.origin).href;
-  } else if (chatKind === 'group' && (groupChatId || genericChatId)) {
-    const gid = groupChatId || genericChatId;
-    absoluteUrl = new URL('/chat/' + encodeURIComponent(gid) + '?type=group', self.location.origin).href;
-  } else if (chatKind === 'dm' && (senderId || genericChatId)) {
-    const peer = senderId || genericChatId;
-    absoluteUrl = new URL('/chat/' + encodeURIComponent(peer) + '?type=dm', self.location.origin).href;
+  } else if (groupChatId) {
+    absoluteUrl = new URL('/chat/' + encodeURIComponent(groupChatId) + '?type=group', self.location.origin).href;
   } else if (genericChatId) {
     absoluteUrl = new URL('/chat/' + encodeURIComponent(genericChatId), self.location.origin).href;
   } else if (senderId) {
@@ -479,7 +456,6 @@ function extractRouteMetadata(container, rawFallbackUrl) {
     groupChatId: groupChatId,
     chatId: genericChatId,
     senderId: senderId,
-    chatKind: chatKind,
     tab: tab,
     requesterId: requesterId,
     titleHint: titleHint,
@@ -562,7 +538,6 @@ self.addEventListener('push', function(event) {
       type: inferredType,
       category: scopeInfo ? scopeInfo.category : '',
       cleanupKey: scopeInfo ? scopeInfo.cleanupKey : '',
-      chatKind: routeMeta.chatKind || (scopeInfo && (scopeInfo.kind === 'dm' || scopeInfo.kind === 'group') ? scopeInfo.kind : ''),
       callId: routeMeta.callId,
       activityId: routeMeta.activityId,
       groupChatId: routeMeta.groupChatId,
@@ -681,7 +656,7 @@ self.addEventListener('notificationclick', function(event) {
           if ('focus' in targetClient) {
             await Promise.resolve(targetClient.focus()).catch(function() {});
           }
-          const acked = await sendMessageWithAck(targetClient, callRouteData, 800);
+          const acked = await sendMessageWithAck(targetClient, callRouteData, 350);
           if (!acked) {
             if ('navigate' in targetClient) {
               await targetClient.navigate(absoluteCallUrl).catch(function() {
@@ -704,11 +679,8 @@ self.addEventListener('notificationclick', function(event) {
     routeType = 'OPEN_REQUESTS';
   }
 
-  const clickedScope = deriveNotificationScope(meta, dataNode, event.notification.tag);
   const routeData = {
     type: routeType,
-    category: clickedScope ? clickedScope.category : cleanRouteId(dataNode.category).toLowerCase(),
-    chatKind: meta.chatKind || (clickedScope && (clickedScope.kind === 'dm' || clickedScope.kind === 'group') ? clickedScope.kind : ''),
     activityId: meta.activityId,
     senderId: meta.senderId,
     groupChatId: meta.groupChatId,
@@ -720,7 +692,9 @@ self.addEventListener('notificationclick', function(event) {
     timestamp: Date.now()
   };
 
-  // Sweep matching stale banners where the OS allows programmatic dismissal (no-op on iOS WebKit Bug 280766)
+  // Sweep all stale banners belonging to the clicked scope (e.g., all 7 DMs from User A,
+  // or all feed notifications, or all messages in Group G) without touching unrelated threads.
+  const clickedScope = deriveNotificationScope(meta, dataNode, event.notification.tag);
   const cleanupPromise = clickedScope ? closeNotificationsByScope(clickedScope) : Promise.resolve();
 
   // Start storage persistence and stale cleanup immediately in parallel WITHOUT blocking matchAll/openWindow!
@@ -746,7 +720,7 @@ self.addEventListener('notificationclick', function(event) {
       await Promise.resolve(targetClient.focus()).catch(function() {});
     }
 
-    const acked = await sendMessageWithAck(targetClient, routeData, 800);
+    const acked = await sendMessageWithAck(targetClient, routeData, 350);
     if (!acked) {
       if ('navigate' in targetClient) {
         await targetClient.navigate(routeData.url).catch(function() {

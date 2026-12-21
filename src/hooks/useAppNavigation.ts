@@ -815,16 +815,16 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
           resolve(null);
           return;
         }
-        // Open without hardcoded version so v1/v2/future SW schema upgrades never throw VersionError
-        const req = indexedDB.open('socium-notif-db');
-        req.onsuccess = (ev: any) => {
+        const req = indexedDB.open('socium-notif-db', 1);
+        req.onupgradeneeded = (ev: any) => {
           const db = ev.target.result;
+          if (!db.objectStoreNames.contains('routes')) {
+            db.createObjectStore('routes');
+          }
+        };
+        req.onsuccess = (ev: any) => {
           try {
-            if (!db.objectStoreNames.contains('routes')) {
-              try { db.close(); } catch (_) {}
-              resolve(null);
-              return;
-            }
+            const db = ev.target.result;
             const tx = db.transaction('routes', 'readonly');
             const getReq = tx.objectStore('routes').get('target-route');
             getReq.onsuccess = () => {
@@ -837,7 +837,6 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
               resolve(null);
             };
           } catch (_) {
-            try { db.close(); } catch (__) {}
             resolve(null);
           }
         };
@@ -856,16 +855,16 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
           resolve();
           return;
         }
-        // Open without hardcoded version so v1/v2/future SW schema upgrades never throw VersionError
-        const req = indexedDB.open('socium-notif-db');
-        req.onsuccess = (ev: any) => {
+        const req = indexedDB.open('socium-notif-db', 1);
+        req.onupgradeneeded = (ev: any) => {
           const db = ev.target.result;
+          if (!db.objectStoreNames.contains('routes')) {
+            db.createObjectStore('routes');
+          }
+        };
+        req.onsuccess = (ev: any) => {
           try {
-            if (!db.objectStoreNames.contains('routes')) {
-              try { db.close(); } catch (_) {}
-              resolve();
-              return;
-            }
+            const db = ev.target.result;
             const tx = db.transaction('routes', 'readwrite');
             tx.objectStore('routes').delete('target-route');
             tx.oncomplete = () => {
@@ -877,7 +876,6 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
               resolve();
             };
           } catch (_) {
-            try { db.close(); } catch (__) {}
             resolve();
           }
         };
@@ -1016,7 +1014,6 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       } else {
         resolvedChat = {
           ...cachedChat,
-          isGroup: Boolean(cachedChat.isGroup),
           name: cachedChat.name || 'Chat',
         };
       }
@@ -1065,8 +1062,6 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
 
   const resolveNotificationPayload = async (payload: {
     type?: any;
-    category?: any;
-    chatKind?: any;
     callId?: any;
     autoAnswer?: boolean;
     senderId?: any;
@@ -1100,9 +1095,6 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
     );
     let tab = cleanRouteId(payload.tab);
     let requesterId = cleanRouteId(payload.requesterId);
-    const explicitType = cleanRouteId(payload.type).toLowerCase();
-    const explicitCategory = cleanRouteId(payload.category).toLowerCase();
-    let chatKind = cleanRouteId(payload.chatKind).toLowerCase();
     const titleHint = cleanRouteId(payload.titleHint || payload.title);
     const eventTimestamp = payload.timestamp ? Number(payload.timestamp) : undefined;
 
@@ -1112,16 +1104,10 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
         const pathMatch = parsed.pathname.match(/^\/chat\/([^/?#]+)$/);
         if (pathMatch && pathMatch[1]) {
           const pathId = cleanRouteId(decodeURIComponent(pathMatch[1]));
-          const pType = cleanRouteId(parsed.searchParams.get('type')).toLowerCase();
-          if (pType === 'group' && !groupChatId) {
-            groupChatId = pathId;
-            if (!chatKind) chatKind = 'group';
-          } else if (pType === 'dm' && !senderId) {
-            senderId = pathId;
-            if (!chatKind) chatKind = 'dm';
-          } else if (!genericChatId && !groupChatId && !senderId) {
-            genericChatId = pathId;
-          }
+          const pType = cleanRouteId(parsed.searchParams.get('type'));
+          if (pType === 'group' && !groupChatId) groupChatId = pathId;
+          else if (pType === 'dm' && !senderId) senderId = pathId;
+          else if (!genericChatId && !groupChatId && !senderId) genericChatId = pathId;
         }
         if (!callId) callId = cleanRouteId(parsed.searchParams.get('incoming_call'));
         if (!autoAnswer) autoAnswer = parsed.searchParams.get('auto_answer') === '1';
@@ -1167,26 +1153,10 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
       return { handled: true };
     }
 
-    const isExplicitGroup =
-      Boolean(groupChatId) || chatKind === 'group' || explicitCategory === 'group' || explicitType === 'group';
-    const isExplicitDm =
-      !isExplicitGroup && (chatKind === 'dm' || explicitCategory === 'dm' || explicitType === 'chat');
-
-    if (isExplicitGroup) {
-      const targetGroupId = groupChatId || genericChatId || senderId;
-      if (targetGroupId) {
-        const res = await openExactChatById(targetGroupId, 'group', { titleHint, eventTimestamp, historyMode });
-        if (res.opened) return { handled: true };
-        if (res.transientError) return { handled: false, transientError: true };
-      }
-    }
-    if (isExplicitDm) {
-      const targetPeerId = senderId || genericChatId;
-      if (targetPeerId) {
-        const res = await openExactChatById(targetPeerId, 'dm', { titleHint, eventTimestamp, historyMode });
-        if (res.opened) return { handled: true };
-        if (res.transientError) return { handled: false, transientError: true };
-      }
+    if (groupChatId) {
+      const res = await openExactChatById(groupChatId, 'group', { titleHint, eventTimestamp, historyMode });
+      if (res.opened) return { handled: true };
+      if (res.transientError) return { handled: false, transientError: true };
     }
     if (genericChatId) {
       const res = await openExactChatById(genericChatId, 'auto', { titleHint, eventTimestamp, historyMode });
@@ -1233,52 +1203,8 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
         }
       }
 
-      // 2. Read durable CacheStorage AND IndexedDB routes, picking whichever has the newest timestamp
-      let cacheData: any = null;
-      if ('caches' in window) {
-        try {
-          const cache = await caches.open('notification-route');
-          const response = await cache.match('/target-route');
-          if (response) {
-            cacheData = await response.json();
-          }
-        } catch (err) {
-          console.warn('Error checking CacheStorage notification route:', err);
-        }
-      }
-      const idbData = await readRouteFromIdb();
-      const cacheTs = Number(cacheData?.timestamp || 0);
-      const idbTs = Number(idbData?.timestamp || 0);
-      let storedData: any = null;
-      if (cacheData && idbData) {
-        storedData = idbTs > cacheTs ? idbData : cacheData;
-      } else {
-        storedData = cacheData || idbData;
-      }
-
-      const storedIsFresh = Boolean(
-        storedData && (!storedData?.timestamp || Date.now() - Number(storedData.timestamp) < 10 * 60 * 1000)
-      );
-      if (storedData && !storedIsFresh) {
-        await clearAllStoredNotificationRoutes();
-        storedData = null;
-      }
-
+      // 2. Check current URL (both /chat/:id path routes and ?chat_with= / ?chatId= / ?incoming_call= query routes)
       const currentRoute = parseLocationRoute();
-
-      // Prioritize a fresh explicit notification tap (storedData) over a plain restored URL path
-      // (e.g. iOS reopening /chat/A after the user clicked a push for /chat/B).
-      if (storedData && !currentRoute.hasNotificationQuery) {
-        const res = await resolveNotificationPayload(storedData, 'push');
-        if (res.handled) {
-          await clearAllStoredNotificationRoutes();
-          return true;
-        } else if (!res.transientError && !storedData?.chatId && !storedData?.groupChatId && !storedData?.senderId) {
-          await clearAllStoredNotificationRoutes();
-        }
-      }
-
-      // 3. Check current URL (both /chat/:id path routes and ?chat_with= / ?chatId= / ?incoming_call= query routes)
       if (
         currentRoute.callId ||
         currentRoute.activityId ||
@@ -1292,7 +1218,6 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
           chatId: currentRoute.chatKindHint === 'auto' ? currentRoute.chatId : undefined,
           groupChatId: currentRoute.chatKindHint === 'group' ? currentRoute.chatId : undefined,
           senderId: currentRoute.chatKindHint === 'dm' ? currentRoute.chatId : undefined,
-          chatKind: currentRoute.chatKindHint !== 'auto' ? currentRoute.chatKindHint : undefined,
           tab: currentRoute.tab,
           url: window.location.href,
         }, 'replace');
@@ -1310,14 +1235,35 @@ export function useAppNavigation(session: any, fetchProfileData: (uid: string) =
         resolvedAny = true;
       }
 
-      // 4. Fallback to stored route if URL check didn't handle it
-      if (!resolvedAny && storedData) {
-        const res = await resolveNotificationPayload(storedData, 'push');
-        if (res.handled) {
+      // 3. Check durable Cache Storage + IndexedDB route saved by Service Worker
+      let storedData: any = null;
+      if ('caches' in window) {
+        try {
+          const cache = await caches.open('notification-route');
+          const response = await cache.match('/target-route');
+          if (response) {
+            storedData = await response.json();
+          }
+        } catch (err) {
+          console.warn('Error checking CacheStorage notification route:', err);
+        }
+      }
+      if (!storedData) {
+        storedData = await readRouteFromIdb();
+      }
+
+      if (storedData) {
+        const isFresh = !storedData?.timestamp || Date.now() - Number(storedData.timestamp) < 10 * 60 * 1000;
+        if (!isFresh) {
           await clearAllStoredNotificationRoutes();
-          resolvedAny = true;
-        } else if (!res.transientError && !storedData?.chatId && !storedData?.groupChatId && !storedData?.senderId) {
-          await clearAllStoredNotificationRoutes();
+        } else {
+          const res = await resolveNotificationPayload(storedData, 'push');
+          if (res.handled) {
+            await clearAllStoredNotificationRoutes();
+            resolvedAny = true;
+          } else if (!res.transientError && !storedData?.chatId && !storedData?.groupChatId && !storedData?.senderId) {
+            await clearAllStoredNotificationRoutes();
+          }
         }
       }
 
