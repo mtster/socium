@@ -21,6 +21,7 @@ import { ArtifactCacheStore } from '@/src/lib/artifactCache';
 import {
   buildRenderableMapItems,
   isRenderableCluster,
+  quantizeClusterZoom,
   RenderableClusterItem,
   RenderableMapItem,
 } from '@/src/lib/artifactClusterer';
@@ -383,8 +384,8 @@ export default function ArtifactsView({
 
   /**
    * Recomputes on-screen clusters + pins purely from local normalized cache (0 RPCs).
-   * Uses an overscanned render window so cached profile pins are already mounted off-screen
-   * and glide smoothly across the viewport as you pan back over them.
+   * Uses a single unified zoom step (quantizeClusterZoom) for BOTH live pinch-zoom and
+   * post-gesture moveend so clusters NEVER jump or rearrange when fingers lift.
    */
   const renderFromCache = useCallback(
     (options?: { filterOverride?: ArtifactFilter; live?: boolean }) => {
@@ -393,16 +394,13 @@ export default function ArtifactsView({
 
       const activeFilter = options?.filterOverride ?? filterRef.current;
       const viewport = getViewportBounds(map);
-      const rawZoom = map.getZoom();
-      // Quantize clustering zoom to 0.25 steps during active pinch-zoom for silky live fusion without DOM thrashing
-      const clusterZoom = options?.live ? Math.round(rawZoom * 4) / 4 : rawZoom;
-      const zoomStep = Math.round(rawZoom * 4) / 4;
+      const clusterZoom = quantizeClusterZoom(map.getZoom());
 
       if (options?.live && lastLiveRenderRef.current) {
         const last = lastLiveRenderRef.current;
         if (
           last.filter === activeFilter &&
-          last.zoomStep === zoomStep &&
+          last.zoomStep === clusterZoom &&
           isLegacyBoundsContained(viewport, last.bounds)
         ) {
           return;
@@ -415,7 +413,7 @@ export default function ArtifactsView({
 
       lastLiveRenderRef.current = {
         bounds: renderBounds,
-        zoomStep,
+        zoomStep: clusterZoom,
         filter: activeFilter,
       };
 

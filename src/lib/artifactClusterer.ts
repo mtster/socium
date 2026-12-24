@@ -15,11 +15,13 @@ export interface RenderableClusterItem extends ArtifactClusterItem {
 
 export type RenderableMapItem = RenderableClusterItem | ArtifactPinItem;
 
-interface ClusterBucket {
-  id: string;
+interface Entry {
+  stableId: string;
+  px: number;
+  py: number;
   count: number;
-  sumLat: number;
-  sumLng: number;
+  lat: number;
+  lng: number;
   minLat: number;
   minLng: number;
   maxLat: number;
@@ -42,11 +44,24 @@ function projectToWorldPx(lat: number, lng: number, zoom: number): { px: number;
 }
 
 /**
- * Hybrid pixel-space clusterer that seamlessly merges:
- *  - exact cached pins (from sparse / leaf server tiles -> splits locally at 0 RPCs!)
- *  - unsplit server cluster summaries (from dense tiles > 16 pins -> zero over-fetching!)
+ * Single source of truth for clustering zoom step.
+ * Used identically during live pinch-zoom AND on moveend release so clusters
+ * NEVER jump or rearrange when the user lifts their fingers.
+ */
+export function quantizeClusterZoom(rawZoom: number): number {
+  return Math.round(rawZoom * 4) / 4;
+}
+
+/**
+ * Strictly monotonic Euclidean distance-based clusterer (Union-Find + spatial hash).
  *
- * Keeps bubbles evenly spaced across tile boundaries with weighted centroids and exact bounds.
+ * Why this replaces fixed grid cells:
+ * - Fixed Math.floor(px / cellSize) grids cause pins to fuse, then split apart again as
+ *   they straddle an invisible cell wall while zooming OUT, then re-fuse.
+ * - Single-linkage Euclidean distance (dist <= pixelRadius) is mathematically monotonic:
+ *   as you zoom OUT, every pairwise pixel distance strictly shrinks, so two fused items
+ *   can NEVER separate again while zooming out.
+ * - Stable anchor IDs keep DOM cluster markers mounted and smoothly gliding in place.
  */
 export function buildRenderableMapItems(params: {
   pins: CachedArtifactPin[];
@@ -65,21 +80,20 @@ export function buildRenderableMapItems(params: {
     mapZoom,
     currentUserId,
     userCoords,
-    pixelRadius = 56,
-    disablePinClusteringZoom = 17.2,
+    pixelRadius = 50,
+    disablePinClusteringZoom = 17.25,
   } = params;
 
-  const pinClusteringEnabled = mapZoom < disablePinClusteringZoom;
-  const cellSize = Math.max(36, pixelRadius);
-  const buckets = new Map<string, ClusterBucket>();
+  const zoom = quantizeClusterZoom(mapZoom);
+  const pinClusteringEnabled = zoom < disablePinClusteringZoom;
 
   const toPinItem = (pin: CachedArtifactPin): ArtifactPinItem => {
-    const dist = userCoords ? Math.round(haversineMeters(userCoords.lat, userCoords.lng, pin.lat, pin.lng)) : null;
+    const dist = userCoords
+      ? Math.round(haversineMeters(userCoords.lat, userCoords.lng, pin.lat, pin.lng))
+      : null;
     const isOwn = pin.user_id === currentUserId;
     const isUnlocked =
-      !pin.is_geo_locked ||
-      isOwn ||
-      (dist !== null && dist <= pin.unlock_radius_meters);
+      !pin.is_geo_locked || isOwn || (dist !== null && dist <= pin.unlock_radius_meters);
     const author = authors.get(pin.user_id) || {
       id: pin.user_id,
       full_name: null,
@@ -103,60 +117,21 @@ export function buildRenderableMapItems(params: {
     };
   };
 
-  const upsertIntoBucket = (key: string, entry: {
-    id: string;
-    count: number;
-    lat: number;
-    lng: number;
-    minLat: number;
-    minLng: number;
-    maxLat: number;
-    maxLng: number;
-    hasLocked: boolean;
-    isServerCluster: boolean;
-    singlePin: CachedArtifactPin | null;
-  }) => {
-    const existing = buckets.get(key);
-    if (!existing) {
-      buckets.set(key, {
-        id: entry.id,
-        count: entry.count,
-        sumLat: entry.lat * entry.count,
-        sumLng: entry.lng * entry.count,
-        minLat: entry.minLat,
-        minLng: entry.minLng,
-        maxLat: entry.maxLat,
-        maxLng: entry.maxLng,
-        hasLocked: entry.hasLocked,
-        isServerCluster: entry.isServerCluster,
-        singlePin: entry.singlePin,
-      });
-      return;
-    }
+  // At very close street zoom with no unsplit server clusters, render all pins unclustered
+  if (!pinClusteringEnabled && serverClusters.length === 0) {
+    return pins.map(toPinItem);
+  }
 
-    existing.count += entry.count;
-    existing.sumLat += entry.lat * entry.count;
-    existing.sumLng += entry.lng * entry.count;
-    existing.minLat = Math.min(existing.minLat, entry.minLat);
-    existing.minLng = Math.min(existing.minLng, entry.minLng);
-    existing.maxLat = Math.max(existing.maxLat, entry.maxLat);
-    existing.maxLng = Math.max(existing.maxLng, entry.maxLng);
-    existing.hasLocked = existing.hasLocked || entry.hasLocked;
-    existing.isServerCluster = existing.isServerCluster || entry.isServerCluster;
-    existing.singlePin = null;
-    if (!existing.id.startsWith('g:')) {
-      existing.id = `g:${key}`;
-    }
-  };
+  const entries: Entry[] = [];
 
-  // Seed buckets with unsplit server clusters first
   for (let i = 0; i < serverClusters.length; i++) {
     const sc = serverClusters[i];
     if (sc.count <= 0) continue;
-    const { px, py } = projectToWorldPx(sc.lat, sc.lng, mapZoom);
-    const key = `${Math.floor(px / cellSize)}:${Math.floor(py / cellSize)}`;
-    upsertIntoBucket(key, {
-      id: `sc:${sc.key}`,
+    const { px, py } = projectToWorldPx(sc.lat, sc.lng, zoom);
+    entries.push({
+      stableId: `sc:${sc.key}`,
+      px,
+      py,
       count: sc.count,
       lat: sc.lat,
       lng: sc.lng,
@@ -174,20 +149,11 @@ export function buildRenderableMapItems(params: {
 
   for (let i = 0; i < pins.length; i++) {
     const pin = pins[i];
-    if (!pinClusteringEnabled && serverClusters.length === 0) {
-      standalonePins.push(toPinItem(pin));
-      continue;
-    }
-    const { px, py } = projectToWorldPx(pin.lat, pin.lng, mapZoom);
-    const key = `${Math.floor(px / cellSize)}:${Math.floor(py / cellSize)}`;
-
-    if (!pinClusteringEnabled && !buckets.has(key)) {
-      standalonePins.push(toPinItem(pin));
-      continue;
-    }
-
-    upsertIntoBucket(key, {
-      id: `c:${key}`,
+    const { px, py } = projectToWorldPx(pin.lat, pin.lng, zoom);
+    entries.push({
+      stableId: `p:${pin.id}`,
+      px,
+      py,
       count: 1,
       lat: pin.lat,
       lng: pin.lng,
@@ -201,33 +167,149 @@ export function buildRenderableMapItems(params: {
     });
   }
 
-  const output: RenderableMapItem[] = [];
+  const n = entries.length;
+  if (n === 0) return standalonePins;
 
-  buckets.forEach((b) => {
-    if (b.count === 1 && !b.isServerCluster && b.singlePin) {
-      output.push(toPinItem(b.singlePin));
+  // Spatial hash used ONLY to accelerate exact Euclidean neighbor queries in O(n)
+  const cellSize = Math.max(32, pixelRadius);
+  const r2 = pixelRadius * pixelRadius;
+  const grid = new Map<string, number[]>();
+
+  for (let i = 0; i < n; i++) {
+    const e = entries[i];
+    const gx = Math.floor(e.px / cellSize);
+    const gy = Math.floor(e.py / cellSize);
+    const key = `${gx}:${gy}`;
+    let list = grid.get(key);
+    if (!list) {
+      list = [];
+      grid.set(key, list);
+    }
+    list.push(i);
+  }
+
+  // Disjoint Set Union (Union-Find) with path compression
+  const parent = new Int32Array(n);
+  for (let i = 0; i < n; i++) parent[i] = i;
+
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra === rb) return;
+    // Always keep the lexicographically smallest stableId as root for smooth in-place DOM updates
+    if (entries[ra].stableId < entries[rb].stableId) {
+      parent[rb] = ra;
+    } else {
+      parent[ra] = rb;
+    }
+  };
+
+  for (let i = 0; i < n; i++) {
+    const a = entries[i];
+    const gx = Math.floor(a.px / cellSize);
+    const gy = Math.floor(a.py / cellSize);
+
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const bucket = grid.get(`${gx + dx}:${gy + dy}`);
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k++) {
+          const j = bucket[k];
+          if (j <= i) continue;
+          const b = entries[j];
+          // When pin clustering is disabled, only absorb pins that collide with a server cluster
+          if (!pinClusteringEnabled && !a.isServerCluster && !b.isServerCluster) continue;
+          const dpx = a.px - b.px;
+          const dpy = a.py - b.py;
+          if (dpx * dpx + dpy * dpy <= r2) {
+            union(i, j);
+          }
+        }
+      }
+    }
+  }
+
+  // Aggregate connected components
+  interface Group {
+    anchorId: string;
+    count: number;
+    sumLat: number;
+    sumLng: number;
+    minLat: number;
+    minLng: number;
+    maxLat: number;
+    maxLng: number;
+    hasLocked: boolean;
+    isServerCluster: boolean;
+    singlePin: CachedArtifactPin | null;
+  }
+
+  const groups = new Map<number, Group>();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    const e = entries[i];
+    const existing = groups.get(r);
+    if (!existing) {
+      groups.set(r, {
+        anchorId: e.stableId,
+        count: e.count,
+        sumLat: e.lat * e.count,
+        sumLng: e.lng * e.count,
+        minLat: e.minLat,
+        minLng: e.minLng,
+        maxLat: e.maxLat,
+        maxLng: e.maxLng,
+        hasLocked: e.hasLocked,
+        isServerCluster: e.isServerCluster,
+        singlePin: e.singlePin,
+      });
+    } else {
+      if (e.stableId < existing.anchorId) {
+        existing.anchorId = e.stableId;
+      }
+      existing.count += e.count;
+      existing.sumLat += e.lat * e.count;
+      existing.sumLng += e.lng * e.count;
+      existing.minLat = Math.min(existing.minLat, e.minLat);
+      existing.minLng = Math.min(existing.minLng, e.minLng);
+      existing.maxLat = Math.max(existing.maxLat, e.maxLat);
+      existing.maxLng = Math.max(existing.maxLng, e.maxLng);
+      existing.hasLocked = existing.hasLocked || e.hasLocked;
+      existing.isServerCluster = existing.isServerCluster || e.isServerCluster;
+      existing.singlePin = null;
+    }
+  }
+
+  const output: RenderableMapItem[] = [];
+  groups.forEach((g) => {
+    if (g.count === 1 && !g.isServerCluster && g.singlePin) {
+      output.push(toPinItem(g.singlePin));
     } else {
       output.push({
         kind: 'cluster',
-        cluster_id: b.id,
-        count: b.count,
-        lat: b.sumLat / b.count,
-        lng: b.sumLng / b.count,
-        min_lat: b.minLat,
-        min_lng: b.minLng,
-        max_lat: b.maxLat,
-        max_lng: b.maxLng,
-        has_locked: b.hasLocked,
-        is_server_cluster: b.isServerCluster,
+        cluster_id: `cl:${g.anchorId}`,
+        count: g.count,
+        lat: g.sumLat / g.count,
+        lng: g.sumLng / g.count,
+        min_lat: g.minLat,
+        min_lng: g.minLng,
+        max_lat: g.maxLat,
+        max_lng: g.maxLng,
+        has_locked: g.hasLocked,
+        is_server_cluster: g.isServerCluster,
       });
     }
   });
 
-  for (let i = 0; i < standalonePins.length; i++) {
-    output.push(standalonePins[i]);
-  }
-
-  // Sort larger clusters first for deterministic DOM ordering
+  // Sort larger clusters first for deterministic DOM layering
   output.sort((a, b) => {
     const wa = a.kind === 'cluster' ? a.count : 0;
     const wb = b.kind === 'cluster' ? b.count : 0;
