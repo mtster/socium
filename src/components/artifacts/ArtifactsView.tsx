@@ -9,10 +9,21 @@ import {
   ArtifactDetail,
   ArtifactFilter,
   ArtifactMapItem,
-  ArtifactClusterItem,
   ArtifactPinItem,
+  ArtifactTileBatchResponse,
+  ArtifactTileCoord,
+  ArtifactDeltaResponse,
+  ArtifactVisibilityMode,
 } from '@/src/types';
 import { formatClusterCount, isValidHttpUrl, stripEmail } from '@/src/lib/artifacts';
+import { GeoBounds, getViewportTiles, tileKey } from '@/src/lib/artifactTiles';
+import { ArtifactCacheStore } from '@/src/lib/artifactCache';
+import {
+  buildRenderableMapItems,
+  isRenderableCluster,
+  RenderableClusterItem,
+  RenderableMapItem,
+} from '@/src/lib/artifactClusterer';
 import CreateArtifactModal from './CreateArtifactModal';
 import ArtifactDetailSheet from './ArtifactDetailSheet';
 
@@ -22,26 +33,13 @@ interface ArtifactsViewProps {
   onUserClick: (userId: string) => void;
 }
 
-interface GeoBounds {
-  minLat: number;
-  minLng: number;
-  maxLat: number;
-  maxLng: number;
-}
-
-interface CachedFetchState {
-  bounds: GeoBounds;
-  zoomBucket: number;
-  filter: ArtifactFilter;
-}
-
 type MapTheme = 'dark' | 'satellite';
 
 const DEFAULT_CENTER: [number, number] = [0, 20];
 const DEFAULT_USER_ZOOM = 13.5;
 const DEFAULT_WORLD_ZOOM = 2.4;
-const BOUNDS_PAD_RATIO = 0.6;
-const MOVEEND_DEBOUNCE_MS = 420;
+const LEGACY_BOUNDS_PAD_RATIO = 0.6;
+const MOVEEND_DEBOUNCE_MS = 180;
 const LAST_COORDS_STORAGE_KEY = 'socium_artifacts_last_coords';
 const MAP_THEME_STORAGE_KEY = 'socium_artifacts_map_theme';
 const SATELLITE_LAYER_ID = 'socium-satellite-base';
@@ -215,7 +213,7 @@ function padBounds(bounds: GeoBounds, ratio: number): GeoBounds {
   };
 }
 
-function isBoundsContained(inner: GeoBounds, outer: GeoBounds): boolean {
+function isLegacyBoundsContained(inner: GeoBounds, outer: GeoBounds): boolean {
   if (outer.minLng <= -179.9 && outer.maxLng >= 179.9) {
     return inner.minLat >= outer.minLat && inner.maxLat <= outer.maxLat;
   }
@@ -227,9 +225,24 @@ function isBoundsContained(inner: GeoBounds, outer: GeoBounds): boolean {
   );
 }
 
-function makeRequestKey(bounds: GeoBounds, zoomBucket: number, filter: ArtifactFilter): string {
-  const r = (n: number) => n.toFixed(3);
-  return `${filter}|${zoomBucket}|${r(bounds.minLat)},${r(bounds.minLng)},${r(bounds.maxLat)},${r(bounds.maxLng)}`;
+function isRpcMissingError(error: any): boolean {
+  return error?.code === '42883' || error?.code === '42P01' || error?.code === 'PGRST202';
+}
+
+function makeRenderSignature(item: RenderableMapItem, currentUserId: string): { key: string; sig: string } {
+  if (isRenderableCluster(item)) {
+    return {
+      key: `c:${item.cluster_id}`,
+      sig: `c|${item.count}|${item.has_locked ? 1 : 0}|${item.is_server_cluster ? 1 : 0}|${item.lat.toFixed(5)}|${item.lng.toFixed(5)}`,
+    };
+  }
+  const isOwn = item.user_id === currentUserId ? 1 : 0;
+  const avatar = item.author?.avatar_url || '';
+  const name = item.author?.full_name || item.author?.username || '';
+  return {
+    key: `p:${item.id}`,
+    sig: `p|${isOwn}|${item.is_geo_locked ? 1 : 0}|${item.is_unlocked ? 1 : 0}|${avatar}|${name}|${item.lat.toFixed(6)}|${item.lng.toFixed(6)}`,
+  };
 }
 
 function createLockSvgElement(isUnlocked: boolean, size = 14): SVGSVGElement {
@@ -276,14 +289,24 @@ export default function ArtifactsView({
 }: ArtifactsViewProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const markersRef = useRef<maplibregl.Marker[]>([]);
+  const markerMapRef = useRef<Map<string, { marker: maplibregl.Marker; sig: string }>>(new Map());
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const moveDebounceRef = useRef<number | null>(null);
-  const requestIdRef = useRef(0);
-  const inFlightKeyRef = useRef<string | null>(null);
   const hasInitialFetchedRef = useRef(false);
-  const cachedFetchRef = useRef<CachedFetchState | null>(null);
   const infoPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  // Hybrid quadtree cache & sync refs
+  const cacheRef = useRef<ArtifactCacheStore>(new ArtifactCacheStore(currentUserId));
+  const hydratedUserRef = useRef<string | null>(null);
+  const inFlightGlobalTilesRef = useRef<Set<string>>(new Set());
+  const inFlightFilteredTilesRef = useRef<Set<string>>(new Set());
+  const activeTileRequestsRef = useRef(0);
+  const deltaInFlightRef = useRef(false);
+  const pendingDeltaSyncRef = useRef(false);
+  const useLegacyRpcRef = useRef(false);
+  const legacyCachedRef = useRef<{ bounds: GeoBounds; zoomBucket: number; filter: ArtifactFilter } | null>(null);
+  const legacyRequestIdRef = useRef(0);
+  const wasActiveRef = useRef(isActive);
 
   const [filter, setFilter] = useState<ArtifactFilter>('global');
   const filterRef = useRef<ArtifactFilter>('global');
@@ -295,7 +318,7 @@ export default function ArtifactsView({
 
   const [showInfoPopover, setShowInfoPopover] = useState(false);
 
-  const [items, setItems] = useState<ArtifactMapItem[]>([]);
+  const [items, setItems] = useState<RenderableMapItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [setupMissing, setSetupMissing] = useState(false);
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(() => readCachedCoords());
@@ -326,8 +349,51 @@ export default function ArtifactsView({
     return () => document.removeEventListener('pointerdown', handleOutside);
   }, [showInfoPopover]);
 
-  // Fetch artifacts for padded bounding box with in-flight & viewport deduplication
-  const fetchArtifactsForMap = useCallback(
+  // Reset user-scoped cache cleanly if account switches
+  useEffect(() => {
+    if (cacheRef.current.userId !== currentUserId) {
+      cacheRef.current = new ArtifactCacheStore(currentUserId);
+      hydratedUserRef.current = null;
+      inFlightGlobalTilesRef.current.clear();
+      inFlightFilteredTilesRef.current.clear();
+      legacyCachedRef.current = null;
+      setItems([]);
+    }
+  }, [currentUserId]);
+
+  const setTileLoading = useCallback((delta: number) => {
+    activeTileRequestsRef.current = Math.max(0, activeTileRequestsRef.current + delta);
+    setLoading(activeTileRequestsRef.current > 0 || deltaInFlightRef.current);
+  }, []);
+
+  /**
+   * Recomputes on-screen clusters + pins purely from local normalized cache (0 RPCs).
+   */
+  const renderFromCache = useCallback((filterOverride?: ArtifactFilter) => {
+    const map = mapRef.current;
+    if (!map || useLegacyRpcRef.current) return;
+
+    const activeFilter = filterOverride ?? filterRef.current;
+    const viewport = getViewportBounds(map);
+    const mapZoom = map.getZoom();
+    const { tiles } = getViewportTiles(viewport, mapZoom);
+    const resolution = cacheRef.current.resolveViewport(tiles, activeFilter);
+
+    const renderable = buildRenderableMapItems({
+      pins: resolution.coveredPins,
+      serverClusters: resolution.serverClusters,
+      authors: cacheRef.current.authors,
+      mapZoom,
+      currentUserId,
+      userCoords: userCoordsRef.current,
+    });
+    setItems(renderable);
+  }, [currentUserId]);
+
+  /**
+   * Legacy fallback only if MIGRATION_ARTIFACTS_SYNC.sql has not been executed yet.
+   */
+  const fetchLegacyBounds = useCallback(
     async (options?: { force?: boolean; filterOverride?: ArtifactFilter }) => {
       const map = mapRef.current;
       if (!map) return;
@@ -335,28 +401,20 @@ export default function ArtifactsView({
       const activeFilter = options?.filterOverride ?? filterRef.current;
       const viewport = getViewportBounds(map);
       const zoomBucket = Math.max(1, Math.min(20, Math.round(map.getZoom())));
-      const cached = cachedFetchRef.current;
+      const cached = legacyCachedRef.current;
 
       if (
         !options?.force &&
         cached &&
         cached.filter === activeFilter &&
         cached.zoomBucket === zoomBucket &&
-        isBoundsContained(viewport, cached.bounds)
+        isLegacyBoundsContained(viewport, cached.bounds)
       ) {
         return;
       }
 
-      const padded = padBounds(viewport, BOUNDS_PAD_RATIO);
-      const reqKey = makeRequestKey(padded, zoomBucket, activeFilter);
-
-      // Prevent identical back-to-back / concurrent RPC calls during map settle
-      if (!options?.force && inFlightKeyRef.current === reqKey) {
-        return;
-      }
-
-      inFlightKeyRef.current = reqKey;
-      const reqId = ++requestIdRef.current;
+      const padded = padBounds(viewport, LEGACY_BOUNDS_PAD_RATIO);
+      const reqId = ++legacyRequestIdRef.current;
       setLoading(true);
 
       try {
@@ -372,10 +430,10 @@ export default function ArtifactsView({
           p_user_lng: coords?.lng ?? null,
         });
 
-        if (reqId !== requestIdRef.current) return;
+        if (reqId !== legacyRequestIdRef.current) return;
 
         if (error) {
-          if (error.code === '42883' || error.code === '42P01' || error.code === 'PGRST202') {
+          if (isRpcMissingError(error)) {
             setSetupMissing(true);
             setItems([]);
             return;
@@ -385,21 +443,21 @@ export default function ArtifactsView({
         }
 
         setSetupMissing(false);
-        cachedFetchRef.current = {
-          bounds: padded,
-          zoomBucket,
-          filter: activeFilter,
-        };
-        setItems(Array.isArray(data) ? (data as ArtifactMapItem[]) : []);
+        legacyCachedRef.current = { bounds: padded, zoomBucket, filter: activeFilter };
+        const raw = Array.isArray(data) ? (data as ArtifactMapItem[]) : [];
+        setItems(
+          raw.map((item) =>
+            item.kind === 'cluster'
+              ? ({ ...item, is_server_cluster: true } as RenderableClusterItem)
+              : item
+          )
+        );
       } catch (err) {
-        if (reqId === requestIdRef.current) {
+        if (reqId === legacyRequestIdRef.current) {
           console.error('Artifacts fetch failed:', err);
         }
       } finally {
-        if (inFlightKeyRef.current === reqKey) {
-          inFlightKeyRef.current = null;
-        }
-        if (reqId === requestIdRef.current) {
+        if (reqId === legacyRequestIdRef.current) {
           setLoading(false);
         }
       }
@@ -407,9 +465,189 @@ export default function ArtifactsView({
     []
   );
 
-  // Mutable ref so MapLibre event handlers always read latest fetch function without re-registering listeners
+  /**
+   * Fetches ONLY uncached quadtree tiles inside the current viewport.
+   * Sparse leaf tiles (<=16 pins) cache permanently so zooming deeper uses 0 RPCs.
+   * Dense tiles (>16 pins) return ONE compact server cluster summary and split on zoom-in.
+   */
+  const fetchArtifactsForMap = useCallback(
+    async (options?: { force?: boolean; filterOverride?: ArtifactFilter }) => {
+      const map = mapRef.current;
+      if (!map) return;
+
+      if (useLegacyRpcRef.current) {
+        await fetchLegacyBounds(options);
+        return;
+      }
+
+      const activeFilter = options?.filterOverride ?? filterRef.current;
+      const viewport = getViewportBounds(map);
+      const mapZoom = map.getZoom();
+      const { tiles } = getViewportTiles(viewport, mapZoom);
+
+      const resolution = cacheRef.current.resolveViewport(tiles, activeFilter);
+
+      // Instant 0ms render of whatever is already cached
+      setItems(
+        buildRenderableMapItems({
+          pins: resolution.coveredPins,
+          serverClusters: resolution.serverClusters,
+          authors: cacheRef.current.authors,
+          mapZoom,
+          currentUserId,
+          userCoords: userCoordsRef.current,
+        })
+      );
+
+      // Deduplicate against tiles already in flight
+      const toFetchGlobal = resolution.missingGlobalTiles.filter((t) => {
+        const k = tileKey(t.z, t.x, t.y);
+        return options?.force || !inFlightGlobalTilesRef.current.has(k);
+      });
+
+      const toFetchFiltered =
+        activeFilter !== 'global'
+          ? resolution.missingFilteredTiles.filter((t) => {
+              const fk = `${activeFilter}:${tileKey(t.z, t.x, t.y)}`;
+              return options?.force || !inFlightFilteredTilesRef.current.has(fk);
+            })
+          : [];
+
+      if (toFetchGlobal.length === 0 && toFetchFiltered.length === 0) {
+        return;
+      }
+
+      const runTileBatch = async (batchTiles: ArtifactTileCoord[], batchFilter: ArtifactFilter) => {
+        const inFlightSet =
+          batchFilter === 'global' ? inFlightGlobalTilesRef.current : inFlightFilteredTilesRef.current;
+        const keys = batchTiles.map((t) =>
+          batchFilter === 'global' ? tileKey(t.z, t.x, t.y) : `${batchFilter}:${tileKey(t.z, t.x, t.y)}`
+        );
+        keys.forEach((k) => inFlightSet.add(k));
+        setTileLoading(1);
+
+        try {
+          const payload = batchTiles.map((t) => [t.z, t.x, t.y]);
+          const { data, error } = await supabase.rpc('get_artifacts_in_tiles', {
+            p_tiles: payload,
+            p_filter: batchFilter,
+          });
+
+          if (error) {
+            if (isRpcMissingError(error)) {
+              // Seamless fallback until MIGRATION_ARTIFACTS_SYNC.sql is run in Supabase
+              useLegacyRpcRef.current = true;
+              await fetchLegacyBounds({ force: true, filterOverride: filterRef.current });
+              return;
+            }
+            console.error('Error fetching artifact tiles:', error);
+            return;
+          }
+
+          setSetupMissing(false);
+          if (data) {
+            // Always merge downloaded tile data even if user panned away so bandwidth is never wasted
+            cacheRef.current.applyTileBatch(data as ArtifactTileBatchResponse, batchFilter);
+            renderFromCache();
+          }
+        } catch (err) {
+          console.error('Artifacts tile fetch failed:', err);
+        } finally {
+          keys.forEach((k) => inFlightSet.delete(k));
+          setTileLoading(-1);
+        }
+      };
+
+      const promises: Promise<void>[] = [];
+      if (toFetchGlobal.length > 0) {
+        promises.push(runTileBatch(toFetchGlobal, 'global'));
+      }
+      if (toFetchFiltered.length > 0) {
+        promises.push(runTileBatch(toFetchFiltered, activeFilter));
+      }
+      await Promise.all(promises);
+    },
+    [currentUserId, fetchLegacyBounds, renderFromCache, setTileLoading]
+  );
+
+  /**
+   * Always-on lightweight delta sync triggered every time the user returns to Artifacts
+   * or resumes the app while on Artifacts. NO cooldown — guarantees fresh data on return.
+   */
+  const runDeltaSync = useCallback(async () => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (useLegacyRpcRef.current) {
+      await fetchLegacyBounds({ force: true });
+      return;
+    }
+
+    const cache = cacheRef.current;
+    if (!cache.syncCursor || !cache.hasData) {
+      await fetchArtifactsForMap();
+      return;
+    }
+
+    if (deltaInFlightRef.current) {
+      pendingDeltaSyncRef.current = true;
+      return;
+    }
+
+    deltaInFlightRef.current = true;
+    setLoading(true);
+
+    try {
+      const { pinTiles, clusterTiles } = cache.getSyncTileLists();
+      const { data, error } = await supabase.rpc('sync_artifacts_delta', {
+        p_since: cache.syncCursor,
+        p_conn_hash: cache.connHash,
+        p_pin_tiles: pinTiles,
+        p_cluster_tiles: clusterTiles,
+      });
+
+      if (error) {
+        if (isRpcMissingError(error)) {
+          useLegacyRpcRef.current = true;
+          await fetchLegacyBounds({ force: true });
+          return;
+        }
+        console.error('Artifacts delta sync error:', error);
+        return;
+      }
+
+      if (data) {
+        const result = cache.applyDelta(data as ArtifactDeltaResponse);
+        if (result.needsResync) {
+          // Retention window exceeded (>29 days) or connections list changed:
+          // fetch ONLY currently visible tiles cleanly.
+          await fetchArtifactsForMap({ force: true });
+        } else if (result.changed) {
+          renderFromCache();
+        }
+      }
+    } catch (err) {
+      console.error('Artifacts delta sync failed:', err);
+    } finally {
+      deltaInFlightRef.current = false;
+      setLoading(activeTileRequestsRef.current > 0);
+
+      if (pendingDeltaSyncRef.current) {
+        pendingDeltaSyncRef.current = false;
+        void runDeltaSync();
+      }
+    }
+  }, [fetchArtifactsForMap, fetchLegacyBounds, renderFromCache]);
+
+  // Mutable refs so MapLibre listeners always invoke latest callbacks
   const fetchArtifactsRef = useRef(fetchArtifactsForMap);
   fetchArtifactsRef.current = fetchArtifactsForMap;
+  const runDeltaSyncRef = useRef(runDeltaSync);
+  runDeltaSyncRef.current = runDeltaSync;
+  const renderFromCacheRef = useRef(renderFromCache);
+  renderFromCacheRef.current = renderFromCache;
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
 
   // Acquire GPS coordinates smoothly and optionally center with north-up reset
   const requestUserLocation = useCallback(
@@ -598,7 +836,22 @@ export default function ArtifactsView({
           setMapReady(true);
           if (!hasInitialFetchedRef.current) {
             hasInitialFetchedRef.current = true;
-            fetchArtifactsRef.current({ force: true });
+            const boot = async () => {
+              if (hydratedUserRef.current !== currentUserId) {
+                hydratedUserRef.current = currentUserId;
+                const hadSnapshot = await cacheRef.current.hydrate();
+                if (cancelled) return;
+                if (hadSnapshot) {
+                  // Render persisted cache immediately, then verify freshness via delta RPC
+                  renderFromCacheRef.current();
+                  void fetchArtifactsRef.current();
+                  void runDeltaSyncRef.current();
+                  return;
+                }
+              }
+              void fetchArtifactsRef.current();
+            };
+            void boot();
           }
         };
 
@@ -656,6 +909,10 @@ export default function ArtifactsView({
           if (document.visibilityState === 'visible' && mapRef.current) {
             mapRef.current.resize();
             mapRef.current.triggerRepaint();
+            // Always run delta check on foreground return while Artifacts is active (no cooldown)
+            if (isActiveRef.current) {
+              void runDeltaSyncRef.current();
+            }
           }
         };
         document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -689,8 +946,8 @@ export default function ArtifactsView({
       if (canvasEl && handleContextRestored) {
         canvasEl.removeEventListener('webglcontextrestored', handleContextRestored, false);
       }
-      markersRef.current.forEach((m) => m.remove());
-      markersRef.current = [];
+      markerMapRef.current.forEach(({ marker }) => marker.remove());
+      markerMapRef.current.clear();
       if (userMarkerRef.current) {
         userMarkerRef.current.remove();
         userMarkerRef.current = null;
@@ -722,9 +979,15 @@ export default function ArtifactsView({
     }
   };
 
-  // Ensure crisp canvas sizing immediately and after the slide-in animation settles
+  // Ensure crisp canvas sizing AND ALWAYS run delta sync when returning from another tab (no cooldown)
   useEffect(() => {
+    const returnedToArtifacts = !wasActiveRef.current && isActive;
+    wasActiveRef.current = isActive;
+
     if (isActive && mapRef.current) {
+      if (returnedToArtifacts && hasInitialFetchedRef.current) {
+        void runDeltaSyncRef.current();
+      }
       const rafId = window.requestAnimationFrame(() => {
         mapRef.current?.resize();
         mapRef.current?.triggerRepaint();
@@ -740,12 +1003,16 @@ export default function ArtifactsView({
     }
   }, [isActive]);
 
-  // Re-fetch when filter changes
+  // Switch filter locally with 0 RPCs on cached leaf tiles; fetch only unsplit dense cluster summaries if needed
   const handleFilterChange = (nextFilter: ArtifactFilter) => {
     if (nextFilter === filter) return;
     setFilter(nextFilter);
     filterRef.current = nextFilter;
-    fetchArtifactsRef.current({ force: true, filterOverride: nextFilter });
+    if (useLegacyRpcRef.current) {
+      void fetchLegacyBounds({ force: true, filterOverride: nextFilter });
+      return;
+    }
+    void fetchArtifactsRef.current({ filterOverride: nextFilter });
   };
 
   // Render pulsing current-user locator marker
@@ -772,25 +1039,41 @@ export default function ArtifactsView({
     } else {
       userMarkerRef.current.setLngLat([userCoords.lng, userCoords.lat]);
     }
+    // Recompute local distance/unlock badges instantly while walking (0 RPCs)
+    if (hasInitialFetchedRef.current && !useLegacyRpcRef.current) {
+      renderFromCacheRef.current();
+    }
   }, [userCoords, mapReady]);
 
-  // Render cluster & artifact pin markers safely via DOM nodes
+  // Diff-based marker rendering: avoids destroying/recreating unchanged DOM pins on pan/zoom
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
 
-    markersRef.current.forEach((m) => m.remove());
-    markersRef.current = [];
+    const existingMap = markerMapRef.current;
+    const nextKeys = new Set<string>();
 
     items.forEach((item) => {
+      const { key, sig } = makeRenderSignature(item, currentUserId);
+      nextKeys.add(key);
+
+      const prev = existingMap.get(key);
+      if (prev && prev.sig === sig) {
+        return;
+      }
+      if (prev) {
+        prev.marker.remove();
+        existingMap.delete(key);
+      }
+
       // Static wrapper div owned by MapLibre's inline transform positioning.
       // Never put transition-transform or active:scale-* on this root element,
       // otherwise tapping twitches the pin and can drop click events on mobile WebKit.
       const markerRoot = document.createElement('div');
       markerRoot.className = 'relative flex items-center justify-center';
 
-      if (item.kind === 'cluster') {
-        const cluster = item as ArtifactClusterItem;
+      if (isRenderableCluster(item)) {
+        const cluster = item;
         const size = cluster.count >= 100 ? 48 : cluster.count >= 20 ? 44 : 38;
 
         const btn = document.createElement('button');
@@ -817,10 +1100,11 @@ export default function ArtifactsView({
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           const currentZoom = map.getZoom();
-          if (
-            Math.abs(cluster.max_lat - cluster.min_lat) > 0.0004 ||
-            Math.abs(cluster.max_lng - cluster.min_lng) > 0.0004
-          ) {
+          const latDiff = Math.abs(cluster.max_lat - cluster.min_lat);
+          const lngDiff = Math.abs(cluster.max_lng - cluster.min_lng);
+
+          if (latDiff > 0.0004 || lngDiff > 0.0004) {
+            // Client-only clusters split with 0 RPCs; server clusters step deeper to split child tiles
             map.fitBounds(
               [
                 [cluster.min_lng, cluster.min_lat],
@@ -828,14 +1112,16 @@ export default function ArtifactsView({
               ],
               {
                 padding: 84,
-                maxZoom: Math.min(18, Math.max(currentZoom + 2, 17)),
+                maxZoom: cluster.is_server_cluster
+                  ? Math.min(18, Math.max(currentZoom + 2, 16))
+                  : Math.min(18, Math.max(currentZoom + 2.2, 17.5)),
                 duration: 450,
               }
             );
           } else {
             map.easeTo({
               center: [cluster.lng, cluster.lat],
-              zoom: Math.min(18, currentZoom + 2.2),
+              zoom: Math.min(18.5, currentZoom + 2.2),
               duration: 450,
             });
           }
@@ -846,7 +1132,7 @@ export default function ArtifactsView({
         const marker = new maplibregl.Marker({ element: markerRoot, anchor: 'center' })
           .setLngLat([cluster.lng, cluster.lat])
           .addTo(map);
-        markersRef.current.push(marker);
+        existingMap.set(key, { marker, sig });
       } else {
         const pin = item as ArtifactPinItem;
         const isOwn = pin.user_id === currentUserId;
@@ -901,7 +1187,15 @@ export default function ArtifactsView({
         const marker = new maplibregl.Marker({ element: markerRoot, anchor: 'center' })
           .setLngLat([pin.lng, pin.lat])
           .addTo(map);
-        markersRef.current.push(marker);
+        existingMap.set(key, { marker, sig });
+      }
+    });
+
+    // Remove only markers no longer in view
+    existingMap.forEach((entry, key) => {
+      if (!nextKeys.has(key)) {
+        entry.marker.remove();
+        existingMap.delete(key);
       }
     });
   }, [items, mapReady, currentUserId]);
@@ -930,29 +1224,107 @@ export default function ArtifactsView({
     });
   };
 
-  const handleSavedArtifact = ({ lat, lng, id }: { lat: number; lng: number; id?: string }) => {
-    cachedFetchRef.current = null;
-    if (!editingArtifact && mapRef.current) {
-      mapRef.current.flyTo({
-        center: [lng, lat],
-        zoom: Math.max(mapRef.current.getZoom(), 14.5),
-        bearing: 0,
-        pitch: 0,
-        duration: 500,
+  const handleSavedArtifact = (saved: {
+    id: string;
+    lat: number;
+    lng: number;
+    visibility_mode: ArtifactVisibilityMode;
+    is_geo_locked: boolean;
+    unlock_radius_meters: number;
+    created_at?: string;
+    updated_at?: string;
+    isEdit: boolean;
+  }) => {
+    if (useLegacyRpcRef.current) {
+      legacyCachedRef.current = null;
+      if (!saved.isEdit && mapRef.current) {
+        mapRef.current.flyTo({
+          center: [saved.lng, saved.lat],
+          zoom: Math.max(mapRef.current.getZoom(), 14.5),
+          bearing: 0,
+          pitch: 0,
+          duration: 500,
+        });
+      }
+      void fetchLegacyBounds({ force: true });
+    } else if (saved.isEdit) {
+      cacheRef.current.applyLocalEdit(saved.id, {
+        visibility_mode: saved.visibility_mode,
+        is_geo_locked: saved.is_geo_locked,
+        unlock_radius_meters: saved.unlock_radius_meters,
+        updated_at: saved.updated_at,
       });
+      renderFromCache();
+    } else {
+      const existingAuthor = cacheRef.current.authors.get(currentUserId);
+      cacheRef.current.applyLocalCreate({
+        id: saved.id,
+        lat: saved.lat,
+        lng: saved.lng,
+        visibility_mode: saved.visibility_mode,
+        is_geo_locked: saved.is_geo_locked,
+        unlock_radius_meters: saved.unlock_radius_meters,
+        created_at: saved.created_at,
+        updated_at: saved.updated_at,
+        author: existingAuthor,
+      });
+
+      // Lazily hydrate own author profile once if not yet in cache
+      if (!existingAuthor) {
+        void supabase
+          .from('profiles')
+          .select('id, full_name, username, avatar_url')
+          .eq('id', currentUserId)
+          .single()
+          .then(({ data }) => {
+            if (data) {
+              cacheRef.current.authors.set(data.id, data);
+              cacheRef.current.schedulePersist();
+              renderFromCache();
+            }
+          });
+      }
+
+      if (mapRef.current) {
+        mapRef.current.flyTo({
+          center: [saved.lng, saved.lat],
+          zoom: Math.max(mapRef.current.getZoom(), 14.5),
+          bearing: 0,
+          pitch: 0,
+          duration: 500,
+        });
+      }
+      renderFromCache();
     }
-    fetchArtifactsRef.current({ force: true });
-    if (editingArtifact && id && selectedArtifactId === id) {
+
+    if (saved.isEdit && selectedArtifactId === saved.id) {
       setDetailReloadToken((n) => n + 1);
     }
     setEditingArtifact(null);
   };
 
   const handleDeletedArtifact = (deletedId: string) => {
-    cachedFetchRef.current = null;
-    setItems((prev) => prev.filter((item) => item.kind !== 'artifact' || item.id !== deletedId));
-    fetchArtifactsRef.current({ force: true });
+    if (useLegacyRpcRef.current) {
+      legacyCachedRef.current = null;
+      setItems((prev) => prev.filter((item) => item.kind !== 'artifact' || item.id !== deletedId));
+      void fetchLegacyBounds({ force: true });
+      return;
+    }
+    cacheRef.current.applyLocalDelete(deletedId);
+    renderFromCache();
   };
+
+  const handleMissingArtifact = useCallback(
+    (missingId: string) => {
+      if (useLegacyRpcRef.current) {
+        setItems((prev) => prev.filter((item) => item.kind !== 'artifact' || item.id !== missingId));
+        return;
+      }
+      cacheRef.current.applyLocalDelete(missingId);
+      renderFromCache();
+    },
+    [renderFromCache]
+  );
 
   return (
     <div className="relative w-full h-full bg-[#0c0c0c] overflow-hidden">
@@ -1153,6 +1525,7 @@ export default function ArtifactsView({
           setShowCreateModal(true);
         }}
         onDeleted={handleDeletedArtifact}
+        onMissing={handleMissingArtifact}
         reloadToken={detailReloadToken}
       />
 

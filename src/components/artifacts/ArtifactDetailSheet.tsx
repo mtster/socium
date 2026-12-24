@@ -23,6 +23,7 @@ interface ArtifactDetailSheetProps {
   onUserClick: (userId: string) => void;
   onEdit: (detail: ArtifactDetail) => void;
   onDeleted: (artifactId: string) => void;
+  onMissing?: (artifactId: string) => void;
   reloadToken?: number;
 }
 
@@ -35,6 +36,7 @@ export default function ArtifactDetailSheet({
   onUserClick,
   onEdit,
   onDeleted,
+  onMissing,
   reloadToken = 0,
 }: ArtifactDetailSheetProps) {
   const [detail, setDetail] = useState<ArtifactDetail | null>(null);
@@ -61,6 +63,7 @@ export default function ArtifactDetailSheet({
         if (!data) {
           setDetail(null);
           setErrorMsg('This artifact is no longer available.');
+          onMissing?.(artifactId);
           return;
         }
         setDetail(data as ArtifactDetail);
@@ -69,7 +72,7 @@ export default function ArtifactDetailSheet({
         setErrorMsg('Could not load this artifact.');
       }
     },
-    [artifactId, userCoords]
+    [artifactId, userCoords, onMissing]
   );
 
   useEffect(() => {
@@ -109,12 +112,26 @@ export default function ArtifactDetailSheet({
     if (!detail || deleting) return;
     setDeleting(true);
     try {
-      const { error } = await supabase
-        .from('artifacts')
-        .delete()
-        .eq('id', detail.id)
-        .eq('user_id', currentUserId);
-      if (error) throw error;
+      const { data: rpcData, error: rpcError } = await supabase.rpc('soft_delete_artifact', {
+        p_artifact_id: detail.id,
+      });
+
+      if (rpcError) {
+        // Fallback if MIGRATION_ARTIFACTS_SYNC.sql has not been executed yet
+        if (rpcError.code === '42883' || rpcError.code === 'PGRST202') {
+          const { error: delError } = await supabase
+            .from('artifacts')
+            .delete()
+            .eq('id', detail.id)
+            .eq('user_id', currentUserId);
+          if (delError) throw delError;
+        } else {
+          throw rpcError;
+        }
+      } else if (rpcData && rpcData.ok === false && rpcData.error !== 'not_found') {
+        throw new Error('Could not delete artifact.');
+      }
+
       toast.success('Artifact deleted');
       onDeleted(detail.id);
       onClose();

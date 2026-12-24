@@ -21,7 +21,17 @@ interface CreateArtifactModalProps {
   userCoords: { lat: number; lng: number } | null;
   onRequestLocation: () => Promise<{ lat: number; lng: number } | null>;
   editingArtifact?: ArtifactDetail | null;
-  onSaved: (artifact: { lat: number; lng: number; id?: string }) => void;
+  onSaved: (artifact: {
+    id: string;
+    lat: number;
+    lng: number;
+    visibility_mode: ArtifactVisibilityMode;
+    is_geo_locked: boolean;
+    unlock_radius_meters: number;
+    created_at?: string;
+    updated_at?: string;
+    isEdit: boolean;
+  }) => void;
 }
 
 export default function CreateArtifactModal({
@@ -170,7 +180,17 @@ export default function CreateArtifactModal({
           .eq('user_id', userId);
 
         if (error) throw error;
-        onSaved({ lat: editingArtifact.lat, lng: editingArtifact.lng, id: editingArtifact.id });
+        onSaved({
+          id: editingArtifact.id,
+          lat: editingArtifact.lat,
+          lng: editingArtifact.lng,
+          visibility_mode: resolvedMode,
+          is_geo_locked: isGeoLocked,
+          unlock_radius_meters: unlockRadius,
+          created_at: editingArtifact.created_at,
+          updated_at: new Date().toISOString(),
+          isEdit: true,
+        });
       } else {
         const { data, error } = await supabase
           .from('artifacts')
@@ -185,11 +205,21 @@ export default function CreateArtifactModal({
             is_geo_locked: isGeoLocked,
             unlock_radius_meters: unlockRadius,
           })
-          .select('id, lat, lng')
+          .select('id, lat, lng, created_at, updated_at')
           .single();
 
         if (error) throw error;
-        onSaved({ lat: data.lat, lng: data.lng, id: data.id });
+        onSaved({
+          id: data.id,
+          lat: data.lat,
+          lng: data.lng,
+          visibility_mode: resolvedMode,
+          is_geo_locked: isGeoLocked,
+          unlock_radius_meters: unlockRadius,
+          created_at: data.created_at,
+          updated_at: data.updated_at,
+          isEdit: false,
+        });
       }
 
       onClose();

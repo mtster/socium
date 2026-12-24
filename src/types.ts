@@ -103,3 +103,116 @@ export interface ArtifactDetail {
   updated_at: string;
   author: ArtifactAuthor;
 }
+
+export interface ArtifactTileCoord {
+  z: number;
+  x: number;
+  y: number;
+}
+
+export type ArtifactTileMode = 'e' | 'p' | 'c';
+
+/**
+ * Compact pin tuple returned by get_artifacts_in_tiles and sync_artifacts_delta:
+ * [id, user_id, lat, lng, vis_code, is_locked(0|1), unlock_radius_m, is_conn(0|1), created_at, updated_at]
+ */
+export type ArtifactPinTuple = [
+  id: string,
+  user_id: string,
+  lat: number,
+  lng: number,
+  vis_code: number,
+  is_locked: number,
+  unlock_radius_meters: number,
+  is_conn: number,
+  created_at: string,
+  updated_at: string,
+];
+
+/**
+ * Compact author tuple: [full_name, username, avatar_url]
+ */
+export type ArtifactAuthorTuple = [
+  full_name: string | null,
+  username: string | null,
+  avatar_url: string | null,
+];
+
+export interface CachedArtifactPin {
+  id: string;
+  user_id: string;
+  lat: number;
+  lng: number;
+  visibility_mode: ArtifactVisibilityMode;
+  is_geo_locked: boolean;
+  unlock_radius_meters: number;
+  is_conn: boolean;
+  created_at: string;
+  updated_at: string;
+  /** Z16 Morton tile_code computed locally for instant exact tile lookup */
+  tile_code: number;
+}
+
+export interface ArtifactTileClusterSummary {
+  z: number;
+  x: number;
+  y: number;
+  key: string;
+  count: number;
+  lat: number;
+  lng: number;
+  minLat: number;
+  minLng: number;
+  maxLat: number;
+  maxLng: number;
+  hasLocked: boolean;
+}
+
+export interface ArtifactTileRecord {
+  z: number;
+  x: number;
+  y: number;
+  key: string;
+  mode: ArtifactTileMode;
+  /** True only when mode === 'p' at max zoom Z16 and server hit the 120-pin safety cap */
+  capped?: boolean;
+  /** Present when mode === 'c' */
+  cluster?: ArtifactTileClusterSummary;
+  lastUsedAt: number;
+}
+
+export interface ArtifactTileResponseItem {
+  z: number;
+  x: number;
+  y: number;
+  m: ArtifactTileMode;
+  cap?: boolean;
+  pins?: ArtifactPinTuple[];
+  c?: number;
+  lat?: number;
+  lng?: number;
+  minLat?: number;
+  minLng?: number;
+  maxLat?: number;
+  maxLng?: number;
+  hl?: boolean;
+}
+
+export interface ArtifactTileBatchResponse {
+  cursor: string;
+  ch: string;
+  t: ArtifactTileResponseItem[];
+  a: Record<string, ArtifactAuthorTuple>;
+}
+
+export interface ArtifactDeltaResponse {
+  mode: 'delta' | 'resync';
+  cursor: string;
+  ch: string;
+  cc: boolean;
+  u?: ArtifactPinTuple[];
+  d?: string[];
+  c?: ArtifactTileResponseItem[];
+  a?: Record<string, ArtifactAuthorTuple>;
+}
+
