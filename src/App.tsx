@@ -6,6 +6,7 @@ import AuthView from './components/Auth';
 import CreatePost from './components/CreatePost';
 import Feed from './components/Feed';
 import FeedInbox from './components/feed/FeedInbox';
+import FeedSearch from './components/feed/FeedSearch';
 import ProfileView from './components/Profile';
 import Chat from './components/Chat';
 const ArtifactsView = lazy(() => import('./components/artifacts/ArtifactsView'));
@@ -14,7 +15,7 @@ import { motion, AnimatePresence, useMotionValue, useTransform, animate } from '
 import AddToHomeScreenModal from './components/AddToHomeScreenModal';
 import CompleteProfileModal from './components/CompleteProfileModal';
 import SharePostModal from './components/SharePostModal';
-import { Bell, ArrowLeft, Inbox, Plus } from 'lucide-react';
+import { Bell, ArrowLeft, Inbox, Plus, Search } from 'lucide-react';
 import { Toaster, toast } from 'react-hot-toast';
 import { useStore } from './store/useStore';
 import { CallsManager } from './components/chat/CallsManager';
@@ -90,6 +91,7 @@ export default function App() {
   const [lastTapTime, setLastTapTime] = useState(0);
 
   const [isCreatePostOpen, setIsCreatePostOpen] = useState(false);
+  const [isFeedSearchOpen, setIsFeedSearchOpen] = useState(false);
 
   const handleHeaderClick = () => {
     const now = Date.now();
@@ -461,6 +463,20 @@ export default function App() {
         >
           <h1 className="text-xl font-bold tracking-tighter uppercase italic select-none">Socium</h1>
           <div className="flex items-center space-x-2">
+            {activeTab === 'feed' && !isFeedInboxOpen && (
+              <button
+                type="button"
+                id="feed-search-header-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsFeedSearchOpen(true);
+                }}
+                aria-label="Search feed"
+                className="p-1.5 text-white hover:text-white/80 transition-colors relative flex items-center justify-center"
+              >
+                <Search size={22} />
+              </button>
+            )}
             {activeTab === 'feed' && !isFeedInboxOpen && (
               <button
                 type="button"
@@ -849,6 +865,18 @@ export default function App() {
               }}
             />
           </motion.div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {isFeedSearchOpen && session?.user?.id && (
+          <FeedSearch
+            currentUserId={session.user.id}
+            onClose={() => setIsFeedSearchOpen(false)}
+            onUserClick={(uid) => {
+              setIsFeedSearchOpen(false);
+              handleUserClick(uid);
+            }}
+          />
         )}
       </AnimatePresence>
       <ErudaDevTools />

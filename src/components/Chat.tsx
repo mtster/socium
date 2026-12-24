@@ -380,6 +380,8 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
                          ? 'Sent a video'
                          : c.lastMessage.media_type === 'audio'
                          ? 'Sent a voice message'
+                         : c.lastMessage.media_type === 'sketch'
+                         ? 'Sent a sketch'
                          : c.lastMessage.media_type === 'location'
                          ? 'Shared location'
                          : c.lastMessage.content || 'Shared a message'}

@@ -5,6 +5,7 @@ import { cn, renderClickableAndMentionText } from "@/src/lib/utils";
 import { isPostVisibleToUser, ADMIN_ID, HUMOR_BOT_ID } from "@/src/lib/visibility";
 import { parseLocation, openInNativeMaps } from "./locationUtils";
 import { AudioPlayer } from "./AudioPlayer";
+import { SketchMessageView } from "./SketchMessageView";
 import { Linkify } from "./Linkify";
 import { supabase } from "@/src/lib/supabase";
 
@@ -44,6 +45,7 @@ export const MessageBubble = React.memo(
     activeChat,
     setViewingImage,
     setViewingVideo,
+    setViewingSketch,
     onTouchStart,
     onTouchMove,
     onTouchEnd,
@@ -255,9 +257,11 @@ export const MessageBubble = React.memo(
     const isLoc = msg.media_type === "location" || !!locMatch;
     const isSharedPost = msg.media_type === "shared_post";
     const isCall = msg.media_type === "call_audio" || msg.media_type === "call_video";
+    const isSketch = msg.media_type === "sketch";
     const isMediaOnly =
       isSharedPost ||
       isCall ||
+      isSketch ||
       ((msg.media_type === "image" || msg.media_type === "video" || isLoc || msg.media_type === "audio") &&
         (!msg.content || (locMatch && msg.content === locMatch[0])));
 
@@ -381,7 +385,7 @@ export const MessageBubble = React.memo(
                   ? "bg-white text-black shadow-sm"
                   : "bg-[#262626] text-white shadow-sm"),
               !msg.media_type && !isLoc && "px-3.5 py-2",
-              (msg.media_type === "image" || msg.media_type === "video" || isLoc || msg.media_type === "shared_post") &&
+              (msg.media_type === "image" || msg.media_type === "video" || isLoc || msg.media_type === "shared_post" || isSketch) &&
                 "p-0 rounded-[22px] overflow-hidden bg-transparent border-0 shadow-none",
             )}
           >
@@ -505,6 +509,12 @@ export const MessageBubble = React.memo(
                   alt=""
                 />
               </div>
+            )}
+            {isSketch && (
+              <SketchMessageView
+                metadata={msg.metadata}
+                onOpenFullscreen={(sketch) => setViewingSketch?.(sketch)}
+              />
             )}
             {msg.media_type === "video" && msg.media_url && (
               <div 

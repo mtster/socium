@@ -361,7 +361,7 @@ export function useChatRoom(currentUserId: string, activeChat: ChatListItemType)
 
   const sendSpecialMessage = async (
     mediaUrl: string | null, 
-    mediaType: 'image' | 'video' | 'audio' | 'location', 
+    mediaType: 'image' | 'video' | 'audio' | 'location' | 'sketch', 
     contentStr: string = '',
     metadata: any = null
   ) => {
@@ -838,7 +838,7 @@ export function useChatRoom(currentUserId: string, activeChat: ChatListItemType)
   return {
     messages, loadingMessages, hasMoreMessages, pullProgress, isPulling, setIsPulling, setPullProgress, fetchMessages,
     newMessage, setNewMessage, handleSendMessage, showFeatures, setShowFeatures,
-    isRecording, recordingDuration, startRecording, stopRecording, handleLocationShare,
+    isRecording, recordingDuration, startRecording, stopRecording, handleLocationShare, sendSpecialMessage,
     cameraInputRef, fileInputRef, uploadingMedia, uploadProgress, uploadStatusText, pendingMedia, setPendingMedia, handleMediaMessage,
     messagesEndRef, scrollContainerRef, viewingImage, setViewingImage, viewingVideo, setViewingVideo, contextMenu,
     handleLongPress, handleDeleteMessage, saveToDevice, onTouchStart, onTouchMove, onTouchEnd,

@@ -1,11 +1,14 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { ArrowLeft, Plus, SendHorizonal, Camera, Image as ImageIcon, Mic, MapPin, X, Download, Copy, Trash2, Phone, Video, ShieldX, ShieldPlus } from 'lucide-react';
+import { ArrowLeft, Plus, SendHorizonal, Camera, Image as ImageIcon, Mic, MapPin, PenTool, X, Download, Copy, Trash2, Phone, Video, ShieldX, ShieldPlus } from 'lucide-react';
 import { cn } from '@/src/lib/utils';
 import { MessageBubble } from './MessageBubble';
 import { AudioPlayer } from './AudioPlayer';
 import { FullscreenImageViewer } from './FullscreenImageViewer';
 import { FullscreenVideoPlayer } from './FullscreenVideoPlayer';
+import { SketchModal } from './SketchModal';
+import { FullscreenSketchViewer } from './SketchMessageView';
+import { SketchData, parseSketchMetadata, saveSketchAsPng } from '@/src/lib/sketch';
 import { useChatRoom } from './useChatRoom';
 import { usePeerPresence } from './usePeerPresence';
 import { ChatListItemType } from '@/src/types/chat';
@@ -651,6 +654,7 @@ export function ChatRoom({ currentUserId, activeChat, onClose, onOpenProfile, op
     startRecording,
     stopRecording,
     handleLocationShare,
+    sendSpecialMessage,
     cameraInputRef,
     fileInputRef,
     uploadingMedia,
@@ -690,6 +694,8 @@ export function ChatRoom({ currentUserId, activeChat, onClose, onOpenProfile, op
 
   const [confirmRemoveMsgId, setConfirmRemoveMsgId] = React.useState<string | null>(null);
   const [isVideoTooLong, setIsVideoTooLong] = React.useState(false);
+  const [showSketchModal, setShowSketchModal] = React.useState(false);
+  const [viewingSketch, setViewingSketch] = React.useState<SketchData | null>(null);
 
   React.useEffect(() => {
     setIsVideoTooLong(false);
@@ -805,7 +811,7 @@ export function ChatRoom({ currentUserId, activeChat, onClose, onOpenProfile, op
                        animate={{ opacity: 1, scale: 1, y: 0 }} 
                        transition={{ type: 'spring', stiffness: 400, damping: 30 }} 
                      >
-                        <MessageBubble msg={msg} isMine={msg.sender_id === currentUserId} nextMsg={arr[idx - 1]} prevMsg={arr[idx + 1]} activeChat={activeChat} currentUserId={currentUserId} setViewingImage={setViewingImage} setViewingVideo={setViewingVideo} handleLongPress={handleLongPress} contextMenuId={contextMenu?.message?.id} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} onCloseChat={onClose} onOpenProfile={onOpenProfile} showDate={activeDateMsgId === msg.id} onToggleDate={() => setActiveDateMsgId(prev => prev === msg.id ? null : msg.id)} isVaulted={vaultedMessageIds?.has(msg.id)} />
+                        <MessageBubble msg={msg} isMine={msg.sender_id === currentUserId} nextMsg={arr[idx - 1]} prevMsg={arr[idx + 1]} activeChat={activeChat} currentUserId={currentUserId} setViewingImage={setViewingImage} setViewingVideo={setViewingVideo} setViewingSketch={setViewingSketch} handleLongPress={handleLongPress} contextMenuId={contextMenu?.message?.id} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} onCloseChat={onClose} onOpenProfile={onOpenProfile} showDate={activeDateMsgId === msg.id} onToggleDate={() => setActiveDateMsgId(prev => prev === msg.id ? null : msg.id)} isVaulted={vaultedMessageIds?.has(msg.id)} />
                      </motion.div>
                    ))}
                   </AnimatePresence>
@@ -947,11 +953,12 @@ export function ChatRoom({ currentUserId, activeChat, onClose, onOpenProfile, op
                   transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
                   className="overflow-hidden mt-4 px-2 pb-2 origin-top"
                 >
-                  <div className="grid grid-cols-4 gap-4">
-                    <button type="button" className="flex flex-col items-center gap-2" onClick={() => cameraInputRef.current?.click()}><div className="w-12 h-12 rounded-full bg-white/10 border border-white/10 flex items-center justify-center"><Camera size={22} /></div><span className="text-[10px] text-white/50">Camera</span></button>
-                    <button type="button" className="flex flex-col items-center gap-2" onClick={() => fileInputRef.current?.click()}><div className="w-12 h-12 rounded-full bg-white/10 border border-white/10 flex items-center justify-center"><ImageIcon size={22} /></div><span className="text-[10px] text-white/50">Photos</span></button>
-                    <button type="button" className="flex flex-col items-center gap-2" onClick={isRecording ? stopRecording : startRecording}><div className={cn("w-12 h-12 rounded-full border flex items-center justify-center", isRecording ? "bg-red-500/20 border-red-500/50 text-red-500" : "bg-white/10 border-white/10")}>{isRecording ? <div className="w-4 h-4 bg-red-500 rounded-sm" /> : <Mic size={22} />}</div><span className={cn("text-[10px]", isRecording ? "text-red-500" : "text-white/50")}>{isRecording ? `0:${recordingDuration.toString().padStart(2, '0')}` : 'Audio'}</span></button>
-                    <button type="button" className="flex flex-col items-center gap-2" onClick={handleLocationShare}><div className="w-12 h-12 rounded-full bg-white/10 border border-white/10 flex items-center justify-center"><MapPin size={22} /></div><span className="text-[10px] text-white/50">Location</span></button>
+                  <div className="grid grid-cols-5 gap-2">
+                    <button type="button" className="flex flex-col items-center gap-2" onClick={() => cameraInputRef.current?.click()}><div className="w-12 h-12 rounded-full bg-white/10 border border-white/10 flex items-center justify-center"><Camera size={21} /></div><span className="text-[10px] text-white/50">Camera</span></button>
+                    <button type="button" className="flex flex-col items-center gap-2" onClick={() => fileInputRef.current?.click()}><div className="w-12 h-12 rounded-full bg-white/10 border border-white/10 flex items-center justify-center"><ImageIcon size={21} /></div><span className="text-[10px] text-white/50">Photos</span></button>
+                    <button type="button" className="flex flex-col items-center gap-2" onClick={() => { setShowFeatures(false); setShowSketchModal(true); }}><div className="w-12 h-12 rounded-full bg-white/10 border border-white/10 flex items-center justify-center"><PenTool size={20} /></div><span className="text-[10px] text-white/50">Sketch</span></button>
+                    <button type="button" className="flex flex-col items-center gap-2" onClick={isRecording ? stopRecording : startRecording}><div className={cn("w-12 h-12 rounded-full border flex items-center justify-center", isRecording ? "bg-red-500/20 border-red-500/50 text-red-500" : "bg-white/10 border-white/10")}>{isRecording ? <div className="w-4 h-4 bg-red-500 rounded-sm" /> : <Mic size={21} />}</div><span className={cn("text-[10px]", isRecording ? "text-red-500" : "text-white/50")}>{isRecording ? `0:${recordingDuration.toString().padStart(2, '0')}` : 'Audio'}</span></button>
+                    <button type="button" className="flex flex-col items-center gap-2" onClick={handleLocationShare}><div className="w-12 h-12 rounded-full bg-white/10 border border-white/10 flex items-center justify-center"><MapPin size={21} /></div><span className="text-[10px] text-white/50">Location</span></button>
                   </div>
                 </motion.div>
              )}
@@ -1096,10 +1103,34 @@ export function ChatRoom({ currentUserId, activeChat, onClose, onOpenProfile, op
       </AnimatePresence>
 
       <AnimatePresence>
+        {showSketchModal && (
+          <SketchModal
+            onClose={() => setShowSketchModal(false)}
+            onSendVector={async (data) => {
+              await sendSpecialMessage(null, 'sketch', '', data);
+            }}
+            onSendFallbackImage={async (blob) => {
+              await handleMediaMessage(blob, 'image');
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {viewingSketch && (
+          <FullscreenSketchViewer
+            sketch={viewingSketch}
+            onClose={() => setViewingSketch(null)}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
         {contextMenu && (<><motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-[150] bg-transparent" onClick={() => handleLongPress(null as any, null)} /><motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9 }} className="fixed z-[160] w-auto min-w-[160px] bg-[#1c1c1c] border border-white/10 rounded-[18px] shadow-2xl overflow-hidden py-1" style={{ top: contextMenu.y, left: contextMenu.x }}>
             {contextMenu.message.content && <button className="w-full flex items-center px-4 py-2.5 text-[13px] font-medium text-white hover:bg-white/10 gap-3 transition-colors" onClick={() => { navigator.clipboard.writeText(contextMenu.message.content!); handleLongPress(null as any, null); }}><Copy size={16} className="text-white/50" />Copy Text</button>}
             
             {(contextMenu.message.media_type === 'image' || contextMenu.message.media_type === 'video' || contextMenu.message.media_type === 'audio') && <button className="w-full flex items-center px-4 py-2.5 text-[13px] font-medium text-white hover:bg-white/10 gap-3 transition-colors" onClick={() => { saveToDevice(contextMenu.message.media_url!, 'socium', contextMenu.message.media_type as string); handleLongPress(null as any, null); }}><Download size={16} className="text-white/50" />Save</button>}
+            {contextMenu.message.media_type === 'sketch' && <button className="w-full flex items-center px-4 py-2.5 text-[13px] font-medium text-white hover:bg-white/10 gap-3 transition-colors" onClick={() => { const sk = parseSketchMetadata(contextMenu.message.metadata); if (sk) saveSketchAsPng(sk, 'socium-sketch'); handleLongPress(null as any, null); }}><Download size={16} className="text-white/50" />Save PNG</button>}
 
             {contextMenu && (
               contextMenu.message.media_type === 'image' || 
