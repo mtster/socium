@@ -1203,15 +1203,14 @@ $$;
 REVOKE ALL ON FUNCTION public.sync_artifacts_delta(TIMESTAMPTZ, TEXT, JSONB, JSONB) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.sync_artifacts_delta(TIMESTAMPTZ, TEXT, JSONB, JSONB) TO authenticated;
 
--- 11. Optional daily GC job (run once manually or enable pg_cron in Supabase):
+-- 11. Daily GC job (requires pg_cron enabled in Supabase):
 -- Deletes ONLY scrubbed tombstones strictly older than 30 days (safe vs 29-day cutoff).
---
--- SELECT cron.schedule(
---   'purge-old-artifact-tombstones',
---   '15 3 * * *',
---   $$
---     DELETE FROM public.artifacts
---     WHERE deleted_at IS NOT NULL
---       AND deleted_at < NOW() - INTERVAL '30 days';
---   $$
--- );
+SELECT cron.schedule(
+  'purge-old-artifact-tombstones',
+  '15 3 * * *',
+  $$
+    DELETE FROM public.artifacts
+    WHERE deleted_at IS NOT NULL
+      AND deleted_at < NOW() - INTERVAL '30 days';
+  $$
+);
