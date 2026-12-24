@@ -53,6 +53,7 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
   const [hasSearchedOnce, setHasSearchedOnce] = useState(false);
   const [migrationMissing, setMigrationMissing] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [isClosing, setIsClosing] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
@@ -60,6 +61,22 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
   const requestIdRef = useRef(0);
   const cacheRef = useRef<Map<string, SearchCacheEntry>>(new Map());
   const activeQueryRef = useRef('');
+  const closeTimerRef = useRef<number | null>(null);
+
+  const triggerClose = useCallback(() => {
+    if (isClosing) return;
+    inputRef.current?.blur();
+    setIsClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      onClose();
+    }, 260);
+  }, [isClosing, onClose]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+    };
+  }, []);
 
   // Focus synchronously inside layout commit so mobile Safari opens the keyboard immediately
   useLayoutEffect(() => {
@@ -69,11 +86,11 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
   // Close on Escape key
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') triggerClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [triggerClose]);
 
   const setCacheEntry = useCallback((key: string, entry: SearchCacheEntry) => {
     const cache = cacheRef.current;
@@ -370,19 +387,15 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
     <motion.div
       key="feed-search-overlay"
       initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
+      animate={{ opacity: isClosing ? 0 : 1 }}
       transition={{ duration: 0.24, ease: PANEL_EASE }}
-      className="fixed inset-0 z-[95] bg-black flex flex-col overflow-hidden max-w-lg mx-auto"
+      className={`fixed inset-0 z-[95] bg-black flex flex-col overflow-hidden max-w-lg mx-auto ${isClosing ? 'pointer-events-none' : ''}`}
     >
-      {/* Header: matches Add Connections pill design + smooth expand & collapse */}
+      {/* Header: matches Add Connections pill design + identical smooth expand & collapse */}
       <div className="shrink-0 h-14 px-3 pt-[env(safe-area-inset-top)] box-content flex items-center gap-2 border-b border-white/10 bg-black relative z-20">
         <button
           type="button"
-          onClick={() => {
-            inputRef.current?.blur();
-            onClose();
-          }}
+          onClick={triggerClose}
           aria-label="Back to feed"
           className="w-9 h-9 rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/10 active:scale-90 transition-all shrink-0"
         >
@@ -392,8 +405,11 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
         <div className="flex-1 flex justify-end min-w-0">
           <motion.div
             initial={{ width: '40px', opacity: 0.7 }}
-            animate={{ width: '100%', opacity: 1 }}
-            exit={{ width: '40px', opacity: 0.4 }}
+            animate={
+              isClosing
+                ? { width: '40px', opacity: 0.4 }
+                : { width: '100%', opacity: 1 }
+            }
             transition={{ duration: 0.26, ease: PANEL_EASE }}
             className="h-10 rounded-full bg-white/5 border border-white/10 flex items-center px-3.5 gap-2.5 overflow-hidden focus-within:ring-1 focus-within:ring-white/20 transition-shadow"
           >

@@ -59,6 +59,7 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
   });
   const [activePopover, setActivePopover] = useState<ActivePopover>('none');
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  const [isClosing, setIsClosing] = useState(false);
   const [sending, setSending] = useState(false);
   const [viewTransform, setViewTransform] = useState<ViewTransform>({ scale: 1, x: 0, y: 0 });
 
@@ -72,6 +73,10 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
     width: 320,
     height: 320,
   });
+
+  const strokesRef = useRef<SketchStroke[]>([]);
+  const bgColorRef = useRef<string>(SKETCH_DEFAULT_BG);
+  const closeTimerRef = useRef<number | null>(null);
 
   const viewTransformRef = useRef<ViewTransform>({ scale: 1, x: 0, y: 0 });
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -88,10 +93,28 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
   const activeDrawPointerIdRef = useRef<number | null>(null);
 
   const strokes = history.present;
+  strokesRef.current = strokes;
+  bgColorRef.current = bgColor;
   const hasStrokes = strokes.length > 0;
   const canUndo = history.past.length > 0;
   const canRedo = history.future.length > 0;
   const isZoomed = viewTransform.scale > 1.04;
+
+  const triggerSmoothClose = useCallback(() => {
+    if (isClosing) return;
+    setIsClosing(true);
+    setActivePopover('none');
+    setShowCancelConfirm(false);
+    closeTimerRef.current = window.setTimeout(() => {
+      onClose();
+    }, 240);
+  }, [isClosing, onClose]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+    };
+  }, []);
 
   const updateViewTransform = useCallback((next: ViewTransform) => {
     const clampedScale = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, next.scale));
@@ -148,14 +171,19 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
     };
   }, []);
 
+  // Measure using layout clientWidth/clientHeight (unaffected by CSS scale animations!)
+  // and depend ONLY on [ratio] so ResizeObserver never resets or jumps when drawing strokes.
   const measureAndResize = useCallback(() => {
     const stage = stageRef.current;
     const canvas = canvasRef.current;
     if (!stage || !canvas) return;
 
-    const rect = stage.getBoundingClientRect();
-    const maxW = Math.max(180, rect.width - 28);
-    const maxH = Math.max(180, rect.height - 20);
+    const stageW = stage.clientWidth;
+    const stageH = stage.clientHeight;
+    if (stageW < 10 || stageH < 10) return;
+
+    const maxW = Math.max(180, stageW - 28);
+    const maxH = Math.max(180, stageH - 20);
     const { vw, vh } = getRatioDimensions(ratio);
     const aspect = vw / vh;
 
@@ -176,15 +204,9 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
     canvas.width = Math.max(1, Math.round(cssW * dpr));
     canvas.height = Math.max(1, Math.round(cssH * dpr));
 
-    baseRectRef.current = {
-      left: rect.left + (rect.width - cssW) / 2,
-      top: rect.top + (rect.height - cssH) / 2,
-      width: cssW,
-      height: cssH,
-    };
-
-    redrawAll(strokes, bgColor, activeStrokeRef.current);
-  }, [ratio, strokes, bgColor, redrawAll]);
+    refreshBaseRect();
+    redrawAll(strokesRef.current, bgColorRef.current, activeStrokeRef.current);
+  }, [ratio, redrawAll, refreshBaseRect]);
 
   useEffect(() => {
     measureAndResize();
@@ -420,17 +442,17 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
   };
 
   const handleCancelClick = () => {
-    if (sending) return;
+    if (sending || isClosing) return;
     setActivePopover('none');
     if (hasStrokes || canUndo) {
       setShowCancelConfirm(true);
     } else {
-      onClose();
+      triggerSmoothClose();
     }
   };
 
   const handleSend = async () => {
-    if (sending || strokes.length === 0) return;
+    if (sending || isClosing || strokes.length === 0) return;
     setSending(true);
     setActivePopover('none');
 
@@ -440,12 +462,12 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
         const blob = await renderSketchToBlob(encoded.data, 'image/webp', 1080);
         if (blob) {
           await onSendFallbackImage(blob);
-          onClose();
+          triggerSmoothClose();
           return;
         }
       }
       await onSendVector(encoded.data);
-      onClose();
+      triggerSmoothClose();
     } catch {
       setSending(false);
     }
@@ -461,10 +483,16 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
   return (
     <motion.div
       initial={{ opacity: 0, scale: 0.96, y: 20 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.96, y: 20 }}
+      animate={
+        isClosing
+          ? { opacity: 0, scale: 0.96, y: 20 }
+          : { opacity: 1, scale: 1, y: 0 }
+      }
       transition={{ duration: 0.24, ease: MODAL_EASE }}
-      className="fixed inset-0 z-[520] bg-black flex flex-col overflow-hidden select-none touch-none"
+      className={cn(
+        'fixed inset-0 z-[520] bg-black flex flex-col overflow-hidden select-none touch-none',
+        isClosing && 'pointer-events-none'
+      )}
     >
       {/* Top Bar */}
       <div className="shrink-0 px-4 pt-[max(12px,env(safe-area-inset-top))] pb-3 flex items-center justify-between gap-2 z-20">
@@ -791,8 +819,7 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
                 <button
                   type="button"
                   onClick={() => {
-                    setShowCancelConfirm(false);
-                    onClose();
+                    triggerSmoothClose();
                   }}
                   className="w-full py-3 rounded-2xl bg-red-600 text-white font-bold text-[14px] active:scale-95 transition-all text-center"
                 >

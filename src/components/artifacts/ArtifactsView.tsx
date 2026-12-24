@@ -348,6 +348,7 @@ export default function ArtifactsView({
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [detailReloadToken, setDetailReloadToken] = useState(0);
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [createSnapshotCoords, setCreateSnapshotCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [editingArtifact, setEditingArtifact] = useState<ArtifactDetail | null>(null);
   const [mapReady, setMapReady] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
@@ -680,13 +681,14 @@ export default function ArtifactsView({
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
 
-  // Acquire GPS coordinates smoothly and optionally center with north-up reset
+  // Acquire fresh GPS coordinates smoothly and optionally center with north-up reset
   const requestUserLocation = useCallback(
     async (opts?: {
       flyTo?: boolean;
       zoom?: number;
       resetNorth?: boolean;
       silent?: boolean;
+      maximumAge?: number;
     }): Promise<{ lat: number; lng: number } | null> => {
       if (typeof navigator === 'undefined' || !navigator.geolocation) {
         if (!opts?.silent) toast.error('Location is not supported on this device.');
@@ -735,7 +737,7 @@ export default function ArtifactsView({
           {
             enableHighAccuracy: true,
             timeout: 12000,
-            maximumAge: 15000,
+            maximumAge: opts?.maximumAge ?? 0,
           }
         );
       });
@@ -743,25 +745,60 @@ export default function ArtifactsView({
     []
   );
 
-  // Immediately request native location permission whenever user opens Artifacts
-  // (flyTo triggers moveend once settled, avoiding duplicate back-to-back RPC calls)
+  // Live GPS tracking while Artifacts is active + instant refresh on app reopen / foreground
   useEffect(() => {
     if (!isActive) {
       promptedOnVisitRef.current = false;
       return;
     }
-    if (promptedOnVisitRef.current) return;
-    promptedOnVisitRef.current = true;
 
     let mounted = true;
+    let watchId: number | null = null;
+
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setPermissionState('denied');
       return;
     }
 
+    const applyLiveCoords = (pos: GeolocationPosition) => {
+      if (!mounted) return;
+      const coords = {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+      };
+      setPermissionState('granted');
+      setUserCoords(coords);
+      userCoordsRef.current = coords;
+      saveCachedCoords(coords);
+    };
+
+    const startWatch = () => {
+      if (!mounted || watchId !== null) return;
+      try {
+        watchId = navigator.geolocation.watchPosition(
+          applyLiveCoords,
+          (err) => {
+            if (!mounted) return;
+            if (err.code === err.PERMISSION_DENIED) {
+              setPermissionState('denied');
+            }
+          },
+          {
+            enableHighAccuracy: true,
+            maximumAge: 3000,
+            timeout: 15000,
+          }
+        );
+      } catch {}
+    };
+
     const triggerInitialLocate = () => {
       if (!mounted) return;
-      requestUserLocation({ flyTo: true, zoom: DEFAULT_USER_ZOOM, silent: true });
+      if (!promptedOnVisitRef.current) {
+        promptedOnVisitRef.current = true;
+        requestUserLocation({ flyTo: true, zoom: DEFAULT_USER_ZOOM, silent: true, maximumAge: 0 });
+      }
+      startWatch();
     };
 
     if (navigator.permissions && typeof navigator.permissions.query === 'function') {
@@ -773,6 +810,10 @@ export default function ArtifactsView({
           status.onchange = () => {
             if (!mounted) return;
             setPermissionState(status.state);
+            if (status.state === 'granted') {
+              requestUserLocation({ flyTo: false, silent: true, maximumAge: 0 });
+              startWatch();
+            }
           };
           triggerInitialLocate();
         })
@@ -781,8 +822,21 @@ export default function ArtifactsView({
       triggerInitialLocate();
     }
 
+    // Force fresh GPS fix when reopening/foregrounding app after moving physically
+    const handleVisibility = () => {
+      if (!mounted || document.visibilityState !== 'visible' || !isActiveRef.current) return;
+      requestUserLocation({ flyTo: false, silent: true, maximumAge: 0 });
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
       mounted = false;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (watchId !== null) {
+        try {
+          navigator.geolocation.clearWatch(watchId);
+        } catch {}
+      }
     };
   }, [isActive, requestUserLocation]);
 
@@ -1288,12 +1342,18 @@ export default function ArtifactsView({
 
   const handleOpenCreate = async () => {
     setEditingArtifact(null);
-    if (!userCoordsRef.current) {
-      const coords = await requestUserLocation({ flyTo: true, zoom: DEFAULT_USER_ZOOM, silent: true });
-      if (!coords && permissionState === 'denied') {
-        toast.error('Enable location access to place an artifact.');
-      }
+    // Always capture a fresh GPS snapshot the instant the user taps "+"
+    // so driving/moving afterward never shifts the created artifact's location.
+    const freshCoords = await requestUserLocation({
+      flyTo: false,
+      silent: true,
+      maximumAge: 0,
+    });
+    const snapshot = freshCoords || userCoordsRef.current;
+    if (!snapshot && permissionState === 'denied') {
+      toast.error('Enable location access to place an artifact.');
     }
+    setCreateSnapshotCoords(snapshot ? { lat: snapshot.lat, lng: snapshot.lng } : null);
     setShowCreateModal(true);
   };
 
@@ -1621,10 +1681,11 @@ export default function ArtifactsView({
         onClose={() => {
           setShowCreateModal(false);
           setEditingArtifact(null);
+          setCreateSnapshotCoords(null);
         }}
         userId={currentUserId}
-        userCoords={userCoords}
-        onRequestLocation={() => requestUserLocation({ silent: true })}
+        userCoords={createSnapshotCoords}
+        onRequestLocation={() => requestUserLocation({ silent: true, maximumAge: 0 })}
         editingArtifact={editingArtifact}
         onSaved={handleSavedArtifact}
       />

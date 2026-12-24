@@ -1,3 +1,5 @@
+import encodeWebp from '@jsquash/webp/encode';
+
 export type SketchRatio = '1:1' | '4:5' | '9:16' | '16:9';
 
 export interface SketchPoint {
@@ -319,45 +321,53 @@ export function drawSketchToCanvas(
   ctx.restore();
 }
 
-export function renderSketchToBlob(
+export async function renderSketchToBlob(
   sketch: SketchData,
-  mimeType: 'image/webp' | 'image/png' = 'image/png',
+  mimeType: 'image/webp' | 'image/png' = 'image/webp',
   maxSide = 1080
 ): Promise<Blob | null> {
-  return new Promise((resolve) => {
-    try {
-      const { vw, vh } = getRatioDimensions(sketch.r);
-      const scale = maxSide / Math.max(vw, vh);
-      const width = Math.max(1, Math.round(vw * scale));
-      const height = Math.max(1, Math.round(vh * scale));
+  try {
+    const { vw, vh } = getRatioDimensions(sketch.r);
+    const scale = maxSide / Math.max(vw, vh);
+    const width = Math.max(1, Math.round(vw * scale));
+    const height = Math.max(1, Math.round(vh * scale));
 
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve(null);
-        return;
-      }
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
 
-      drawSketchToCanvas(ctx, sketch, width, height);
-      canvas.toBlob(
-        (blob) => {
-          if (blob) {
-            resolve(blob);
-          } else if (mimeType === 'image/webp') {
-            canvas.toBlob((pngBlob) => resolve(pngBlob), 'image/png');
-          } else {
-            resolve(null);
-          }
-        },
-        mimeType,
-        mimeType === 'image/webp' ? 0.88 : undefined
-      );
-    } catch {
-      resolve(null);
+    drawSketchToCanvas(ctx, sketch, width, height);
+
+    if (mimeType === 'image/webp') {
+      // 1. Try native canvas WebP encoding (fast on Chrome/Firefox/Android)
+      const nativeBlob = await new Promise<Blob | null>((resolve) => {
+        try {
+          canvas.toBlob(
+            (b) => (b && b.type === 'image/webp' ? resolve(b) : resolve(null)),
+            'image/webp',
+            0.84
+          );
+        } catch {
+          resolve(null);
+        }
+      });
+      if (nativeBlob) return nativeBlob;
+
+      // 2. Safari/iOS WebKit silently falls back to PNG on toBlob('image/webp') —
+      //    use the project's @jsquash/webp WASM encoder for guaranteed compact WebP!
+      const imageData = ctx.getImageData(0, 0, width, height);
+      const webpBuffer = await encodeWebp(imageData, { quality: 84 });
+      return new Blob([webpBuffer], { type: 'image/webp' });
     }
-  });
+
+    return await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob((blob) => resolve(blob), 'image/png');
+    });
+  } catch {
+    return null;
+  }
 }
 
 export async function saveSketchToDevice(sketch: SketchData, filename = 'socium-sketch') {

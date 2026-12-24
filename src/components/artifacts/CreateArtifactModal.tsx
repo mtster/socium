@@ -58,6 +58,8 @@ export default function CreateArtifactModal({
   const [saving, setSaving] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewObjectUrlRef = useRef<string | null>(null);
+  const initialCoordsRef = useRef<{ lat: number; lng: number } | null>(userCoords);
+  initialCoordsRef.current = userCoords;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -81,9 +83,10 @@ export default function CreateArtifactModal({
       setAudience([]);
       setIsGeoLocked(false);
       setUnlockRadius(DEFAULT_UNLOCK_RADIUS_METERS);
-      setCoords(userCoords);
+      const snap = initialCoordsRef.current;
+      setCoords(snap ? { lat: snap.lat, lng: snap.lng } : null);
     }
-  }, [isOpen, editingArtifact, userCoords]);
+  }, [isOpen, editingArtifact]);
 
   useEffect(() => {
     return () => {
