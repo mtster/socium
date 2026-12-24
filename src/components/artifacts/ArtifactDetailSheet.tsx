@@ -164,17 +164,17 @@ export default function ArtifactDetailSheet({
           <motion.div
             key="artifact-sheet-backdrop"
             initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
+            animate={{ opacity: 1, pointerEvents: 'auto' }}
+            exit={{ opacity: 0, pointerEvents: 'none', transition: { duration: 0.16, ease: 'easeOut' } }}
             transition={{ duration: 0.18 }}
             onClick={onClose}
-            className="absolute inset-0 bg-black/55 backdrop-blur-[2px] z-30 flex items-end justify-center"
+            className="absolute inset-0 bg-black/60 z-30 flex items-end justify-center"
           >
             <motion.div
               key="artifact-sheet-panel"
               initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
+              animate={{ y: 0, pointerEvents: 'auto' }}
+              exit={{ y: '100%', pointerEvents: 'none', transition: { duration: 0.18, ease: [0.32, 0.72, 0, 1] } }}
               transition={{ type: 'spring', damping: 30, stiffness: 300 }}
               onClick={(e) => e.stopPropagation()}
               className="w-full max-w-lg bg-zinc-950 border-t border-white/10 rounded-t-3xl max-h-[88%] flex flex-col overflow-hidden"

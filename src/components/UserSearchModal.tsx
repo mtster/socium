@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Search as SearchIcon, X, User } from 'lucide-react';
 import { supabase } from '@/src/lib/supabase';
-import { motion } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
 import { Profile } from '@/src/types';
 
 const INITIAL_LIMIT = 12;
@@ -160,14 +160,32 @@ export default function UserSearchModal({ onClose, onUserClick }: UserSearchModa
         </button>
       </div>
 
-      <div onScroll={handleScroll} className="flex-1 overflow-y-auto px-4 py-6">
-        {loading && <div className="text-center text-white/40 text-sm">Searching...</div>}
-        
-        {!loading && query.trim().length >= 2 && results.length === 0 && (
-          <div className="text-center text-white/40 text-sm py-10">No users found.</div>
-        )}
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <AnimatePresence>
+          {loading && (
+            <motion.div
+              key="user-search-breathing-loader"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="absolute top-0 left-0 right-0 z-10 pointer-events-none"
+            >
+              <div className="feed-breathing-loader" role="status" aria-label="Searching users">
+                <div className="feed-breathing-halo" />
+                <div className="feed-breathing-crest" />
+                <div className="feed-breathing-edge" />
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-        <div className="space-y-4">
+        <div onScroll={handleScroll} className="flex-1 overflow-y-auto px-4 py-6">
+          {!loading && query.trim().length >= 2 && results.length === 0 && (
+            <div className="text-center text-white/40 text-sm py-10">No users found.</div>
+          )}
+
+          <div className="space-y-4">
           {results.map((user) => (
             <div 
               key={user.id} 
@@ -191,12 +209,13 @@ export default function UserSearchModal({ onClose, onUserClick }: UserSearchModa
           ))}
         </div>
 
-        {loadingMore && (
-          <div className="flex items-center justify-center py-4 gap-2 text-white/40 text-xs">
-            <div className="w-4 h-4 border-2 border-white/20 border-t-white rounded-full animate-spin" />
-            <span>Loading more...</span>
-          </div>
-        )}
+          {loadingMore && (
+            <div className="flex items-center justify-center py-4 gap-2 text-white/40 text-xs">
+              <div className="w-4 h-4 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+              <span>Loading more...</span>
+            </div>
+          )}
+        </div>
       </div>
     </motion.div>,
     document.body
