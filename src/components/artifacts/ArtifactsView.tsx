@@ -39,7 +39,8 @@ const DEFAULT_CENTER: [number, number] = [0, 20];
 const DEFAULT_USER_ZOOM = 13.5;
 const DEFAULT_WORLD_ZOOM = 2.4;
 const LEGACY_BOUNDS_PAD_RATIO = 0.6;
-const MOVEEND_DEBOUNCE_MS = 180;
+const LOCAL_RENDER_PAD_RATIO = 0.45;
+const MOVEEND_DEBOUNCE_MS = 120;
 const LAST_COORDS_STORAGE_KEY = 'socium_artifacts_last_coords';
 const MAP_THEME_STORAGE_KEY = 'socium_artifacts_map_theme';
 const SATELLITE_LAYER_ID = 'socium-satellite-base';
@@ -289,9 +290,23 @@ export default function ArtifactsView({
 }: ArtifactsViewProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const markerMapRef = useRef<Map<string, { marker: maplibregl.Marker; sig: string }>>(new Map());
+  const markerMapRef = useRef<
+    Map<
+      string,
+      {
+        marker: maplibregl.Marker;
+        sig: string;
+        countSpan?: HTMLSpanElement;
+        btn?: HTMLButtonElement;
+        lockBadge?: HTMLDivElement | null;
+        clusterRef?: { current: RenderableClusterItem };
+      }
+    >
+  >(new Map());
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const moveDebounceRef = useRef<number | null>(null);
+  const liveRenderRafRef = useRef<number | null>(null);
+  const lastLiveRenderRef = useRef<{ bounds: GeoBounds; zoomStep: number; filter: ArtifactFilter } | null>(null);
   const hasInitialFetchedRef = useRef(false);
   const infoPopoverRef = useRef<HTMLDivElement | null>(null);
 
@@ -368,27 +383,54 @@ export default function ArtifactsView({
 
   /**
    * Recomputes on-screen clusters + pins purely from local normalized cache (0 RPCs).
+   * Uses an overscanned render window so cached profile pins are already mounted off-screen
+   * and glide smoothly across the viewport as you pan back over them.
    */
-  const renderFromCache = useCallback((filterOverride?: ArtifactFilter) => {
-    const map = mapRef.current;
-    if (!map || useLegacyRpcRef.current) return;
+  const renderFromCache = useCallback(
+    (options?: { filterOverride?: ArtifactFilter; live?: boolean }) => {
+      const map = mapRef.current;
+      if (!map || useLegacyRpcRef.current) return;
 
-    const activeFilter = filterOverride ?? filterRef.current;
-    const viewport = getViewportBounds(map);
-    const mapZoom = map.getZoom();
-    const { tiles } = getViewportTiles(viewport, mapZoom);
-    const resolution = cacheRef.current.resolveViewport(tiles, activeFilter);
+      const activeFilter = options?.filterOverride ?? filterRef.current;
+      const viewport = getViewportBounds(map);
+      const rawZoom = map.getZoom();
+      // Quantize clustering zoom to 0.25 steps during active pinch-zoom for silky live fusion without DOM thrashing
+      const clusterZoom = options?.live ? Math.round(rawZoom * 4) / 4 : rawZoom;
+      const zoomStep = Math.round(rawZoom * 4) / 4;
 
-    const renderable = buildRenderableMapItems({
-      pins: resolution.coveredPins,
-      serverClusters: resolution.serverClusters,
-      authors: cacheRef.current.authors,
-      mapZoom,
-      currentUserId,
-      userCoords: userCoordsRef.current,
-    });
-    setItems(renderable);
-  }, [currentUserId]);
+      if (options?.live && lastLiveRenderRef.current) {
+        const last = lastLiveRenderRef.current;
+        if (
+          last.filter === activeFilter &&
+          last.zoomStep === zoomStep &&
+          isLegacyBoundsContained(viewport, last.bounds)
+        ) {
+          return;
+        }
+      }
+
+      const renderBounds = padBounds(viewport, LOCAL_RENDER_PAD_RATIO);
+      const { tiles } = getViewportTiles(renderBounds, clusterZoom, 36);
+      const resolution = cacheRef.current.resolveViewport(tiles, activeFilter);
+
+      lastLiveRenderRef.current = {
+        bounds: renderBounds,
+        zoomStep,
+        filter: activeFilter,
+      };
+
+      const renderable = buildRenderableMapItems({
+        pins: resolution.coveredPins,
+        serverClusters: resolution.serverClusters,
+        authors: cacheRef.current.authors,
+        mapZoom: clusterZoom,
+        currentUserId,
+        userCoords: userCoordsRef.current,
+      });
+      setItems(renderable);
+    },
+    [currentUserId]
+  );
 
   /**
    * Legacy fallback only if MIGRATION_ARTIFACTS_SYNC.sql has not been executed yet.
@@ -487,17 +529,8 @@ export default function ArtifactsView({
 
       const resolution = cacheRef.current.resolveViewport(tiles, activeFilter);
 
-      // Instant 0ms render of whatever is already cached
-      setItems(
-        buildRenderableMapItems({
-          pins: resolution.coveredPins,
-          serverClusters: resolution.serverClusters,
-          authors: cacheRef.current.authors,
-          mapZoom,
-          currentUserId,
-          userCoords: userCoordsRef.current,
-        })
-      );
+      // Instant 0ms overscanned render of whatever is already cached (never fetches padded tiles!)
+      renderFromCache({ filterOverride: activeFilter });
 
       // Deduplicate against tiles already in flight
       const toFetchGlobal = resolution.missingGlobalTiles.filter((t) => {
@@ -878,7 +911,25 @@ export default function ArtifactsView({
           }
         });
 
+        // Live 60fps local cache rendering while panning & pinch-zooming (0 RPCs!)
+        const handleLiveGesture = () => {
+          if (useLegacyRpcRef.current || !hasInitialFetchedRef.current) return;
+          if (liveRenderRafRef.current !== null) return;
+          liveRenderRafRef.current = window.requestAnimationFrame(() => {
+            liveRenderRafRef.current = null;
+            renderFromCacheRef.current({ live: true });
+          });
+        };
+
         const handleMoveEnd = () => {
+          if (liveRenderRafRef.current !== null) {
+            window.cancelAnimationFrame(liveRenderRafRef.current);
+            liveRenderRafRef.current = null;
+          }
+          // Immediate exact final render from cache before debounced missing-tile check
+          if (!useLegacyRpcRef.current && hasInitialFetchedRef.current) {
+            renderFromCacheRef.current();
+          }
           if (moveDebounceRef.current) {
             window.clearTimeout(moveDebounceRef.current);
           }
@@ -887,6 +938,8 @@ export default function ArtifactsView({
           }, MOVEEND_DEBOUNCE_MS);
         };
 
+        map.on('move', handleLiveGesture);
+        map.on('zoom', handleLiveGesture);
         map.on('moveend', handleMoveEnd);
 
         handleViewportResize = () => {
@@ -925,6 +978,10 @@ export default function ArtifactsView({
 
     return () => {
       cancelled = true;
+      if (liveRenderRafRef.current !== null) {
+        window.cancelAnimationFrame(liveRenderRafRef.current);
+        liveRenderRafRef.current = null;
+      }
       if (moveDebounceRef.current) {
         window.clearTimeout(moveDebounceRef.current);
         moveDebounceRef.current = null;
@@ -1061,6 +1118,33 @@ export default function ArtifactsView({
       if (prev && prev.sig === sig) {
         return;
       }
+
+      // Fast in-place cluster update during live pinch-zoom / pan (zero DOM recreation!)
+      if (prev && isRenderableCluster(item) && prev.btn && prev.countSpan) {
+        const size = item.count >= 100 ? 48 : item.count >= 20 ? 44 : 38;
+        prev.btn.style.width = `${size}px`;
+        prev.btn.style.height = `${size}px`;
+        prev.btn.setAttribute('aria-label', `${item.count} artifacts cluster`);
+        prev.countSpan.textContent = formatClusterCount(item.count);
+        if (item.has_locked && !prev.lockBadge) {
+          const lockBadge = document.createElement('div');
+          lockBadge.className =
+            'absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-zinc-950 border border-white/35 flex items-center justify-center text-white/90 pointer-events-none';
+          lockBadge.appendChild(createLockSvgElement(false, 9));
+          prev.btn.appendChild(lockBadge);
+          prev.lockBadge = lockBadge;
+        } else if (!item.has_locked && prev.lockBadge) {
+          prev.lockBadge.remove();
+          prev.lockBadge = null;
+        }
+        if (prev.clusterRef) {
+          prev.clusterRef.current = item;
+        }
+        prev.marker.setLngLat([item.lng, item.lat]);
+        prev.sig = sig;
+        return;
+      }
+
       if (prev) {
         prev.marker.remove();
         existingMap.delete(key);
@@ -1074,6 +1158,7 @@ export default function ArtifactsView({
 
       if (isRenderableCluster(item)) {
         const cluster = item;
+        const clusterRef = { current: cluster };
         const size = cluster.count >= 100 ? 48 : cluster.count >= 20 ? 44 : 38;
 
         const btn = document.createElement('button');
@@ -1082,15 +1167,16 @@ export default function ArtifactsView({
         btn.style.width = `${size}px`;
         btn.style.height = `${size}px`;
         btn.className =
-          'relative rounded-full bg-black/85 border border-white/35 backdrop-blur-md text-white text-xs font-semibold tabular-nums flex items-center justify-center shadow-[0_6px_22px_rgba(0,0,0,0.75)] touch-manipulation active:scale-95 transition-transform cursor-pointer';
+          'artifact-pin-enter relative rounded-full bg-black/85 border border-white/35 backdrop-blur-md text-white text-xs font-semibold tabular-nums flex items-center justify-center shadow-[0_6px_22px_rgba(0,0,0,0.75)] touch-manipulation active:scale-95 transition-transform cursor-pointer';
 
         const countSpan = document.createElement('span');
         countSpan.className = 'pointer-events-none';
         countSpan.textContent = formatClusterCount(cluster.count);
         btn.appendChild(countSpan);
 
+        let lockBadge: HTMLDivElement | null = null;
         if (cluster.has_locked) {
-          const lockBadge = document.createElement('div');
+          lockBadge = document.createElement('div');
           lockBadge.className =
             'absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-zinc-950 border border-white/35 flex items-center justify-center text-white/90 pointer-events-none';
           lockBadge.appendChild(createLockSvgElement(false, 9));
@@ -1099,20 +1185,21 @@ export default function ArtifactsView({
 
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
+          const latest = clusterRef.current;
           const currentZoom = map.getZoom();
-          const latDiff = Math.abs(cluster.max_lat - cluster.min_lat);
-          const lngDiff = Math.abs(cluster.max_lng - cluster.min_lng);
+          const latDiff = Math.abs(latest.max_lat - latest.min_lat);
+          const lngDiff = Math.abs(latest.max_lng - latest.min_lng);
 
           if (latDiff > 0.0004 || lngDiff > 0.0004) {
             // Client-only clusters split with 0 RPCs; server clusters step deeper to split child tiles
             map.fitBounds(
               [
-                [cluster.min_lng, cluster.min_lat],
-                [cluster.max_lng, cluster.max_lat],
+                [latest.min_lng, latest.min_lat],
+                [latest.max_lng, latest.max_lat],
               ],
               {
                 padding: 84,
-                maxZoom: cluster.is_server_cluster
+                maxZoom: latest.is_server_cluster
                   ? Math.min(18, Math.max(currentZoom + 2, 16))
                   : Math.min(18, Math.max(currentZoom + 2.2, 17.5)),
                 duration: 450,
@@ -1120,7 +1207,7 @@ export default function ArtifactsView({
             );
           } else {
             map.easeTo({
-              center: [cluster.lng, cluster.lat],
+              center: [latest.lng, latest.lat],
               zoom: Math.min(18.5, currentZoom + 2.2),
               duration: 450,
             });
@@ -1132,7 +1219,7 @@ export default function ArtifactsView({
         const marker = new maplibregl.Marker({ element: markerRoot, anchor: 'center' })
           .setLngLat([cluster.lng, cluster.lat])
           .addTo(map);
-        existingMap.set(key, { marker, sig });
+        existingMap.set(key, { marker, sig, btn, countSpan, lockBadge, clusterRef });
       } else {
         const pin = item as ArtifactPinItem;
         const isOwn = pin.user_id === currentUserId;
@@ -1146,18 +1233,19 @@ export default function ArtifactsView({
 
         if (pin.is_geo_locked && !pin.is_unlocked) {
           btn.className =
-            'relative w-9 h-9 rounded-full bg-zinc-950/92 border border-white/30 backdrop-blur-md text-white/90 flex items-center justify-center shadow-[0_6px_18px_rgba(0,0,0,0.85)] touch-manipulation active:scale-95 transition-transform cursor-pointer';
+            'artifact-pin-enter relative w-9 h-9 rounded-full bg-zinc-950/92 border border-white/30 backdrop-blur-md text-white/90 flex items-center justify-center shadow-[0_6px_18px_rgba(0,0,0,0.85)] touch-manipulation active:scale-95 transition-transform cursor-pointer';
           btn.appendChild(createLockSvgElement(false, 15));
           markerRoot.appendChild(btn);
         } else {
           btn.className = isOwn
-            ? 'relative w-9 h-9 rounded-full overflow-hidden bg-zinc-900 border-2 border-white shadow-[0_6px_18px_rgba(0,0,0,0.8)] flex items-center justify-center touch-manipulation active:scale-95 transition-transform cursor-pointer'
-            : 'relative w-9 h-9 rounded-full overflow-hidden bg-zinc-900 border border-white/65 shadow-[0_6px_18px_rgba(0,0,0,0.8)] flex items-center justify-center touch-manipulation active:scale-95 transition-transform cursor-pointer';
+            ? 'artifact-pin-enter relative w-9 h-9 rounded-full overflow-hidden bg-zinc-900 border-2 border-white shadow-[0_6px_18px_rgba(0,0,0,0.8)] flex items-center justify-center touch-manipulation active:scale-95 transition-transform cursor-pointer'
+            : 'artifact-pin-enter relative w-9 h-9 rounded-full overflow-hidden bg-zinc-900 border border-white/65 shadow-[0_6px_18px_rgba(0,0,0,0.8)] flex items-center justify-center touch-manipulation active:scale-95 transition-transform cursor-pointer';
 
           if (pin.author?.avatar_url && isValidHttpUrl(pin.author.avatar_url)) {
             const img = document.createElement('img');
             img.src = pin.author.avatar_url;
             img.alt = authorName;
+            img.decoding = 'async';
             img.referrerPolicy = 'no-referrer';
             img.className = 'w-full h-full object-cover pointer-events-none';
             btn.appendChild(img);

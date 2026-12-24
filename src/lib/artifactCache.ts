@@ -346,6 +346,142 @@ export class ArtifactCacheStore {
   }
 
   /**
+   * Returns true if any descendant tile strictly below (z, x, y) exists in the global cache
+   * within maxDepth levels. Used on zoom-out to avoid refetching already-cached center tiles.
+   */
+  private hasCachedDescendant(z: number, x: number, y: number, maxDepth: number): boolean {
+    if (maxDepth <= 0 || z >= MAX_TILE_ZOOM) return false;
+    const children = getChildCoords(z, x, y);
+    for (let i = 0; i < children.length; i++) {
+      const ch = children[i];
+      if (this.tiles.has(tileKey(ch.z, ch.x, ch.y))) return true;
+      if (this.hasCachedDescendant(ch.z, ch.x, ch.y, maxDepth - 1)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Recursively resolves a missing parent tile into its cached children + ONLY the uncached
+   * outer sibling tiles, avoiding redundant zoom-out refetches without exceeding fetch budget.
+   */
+  private expandPartialParent(
+    t: ArtifactTileCoord,
+    now: number,
+    filter: ArtifactFilter,
+    depthLeft: number,
+    pinRanges: Array<{ lo: number; hi: number }>,
+    serverClusters: ArtifactTileClusterSummary[],
+    missingGlobalTiles: ArtifactTileCoord[],
+    missingFilteredTiles: ArtifactTileCoord[],
+    seenMissingGlobal: Set<string>,
+    seenMissingFiltered: Set<string>
+  ): boolean {
+    if (depthLeft <= 0 || t.z >= MAX_TILE_ZOOM) return false;
+    if (!this.hasCachedDescendant(t.z, t.x, t.y, depthLeft)) return false;
+
+    const children = getChildCoords(t.z, t.x, t.y);
+    const localPinRanges: Array<{ lo: number; hi: number }> = [];
+    const localServerClusters: ArtifactTileClusterSummary[] = [];
+    const localMissingGlobal: ArtifactTileCoord[] = [];
+    const localMissingFiltered: ArtifactTileCoord[] = [];
+    const localSeenGlobal = new Set<string>();
+    const localSeenFiltered = new Set<string>();
+
+    for (let i = 0; i < children.length; i++) {
+      const ch = children[i];
+      const ck = tileKey(ch.z, ch.x, ch.y);
+      const leaf = this.findCoveringLeaf(ch.z, ch.x, ch.y);
+      if (leaf) {
+        leaf.lastUsedAt = now;
+        if (leaf.mode === 'p') {
+          localPinRanges.push(getTileCodeRange(ch.z, ch.x, ch.y));
+        }
+        continue;
+      }
+
+      const direct = this.tiles.get(ck);
+      if (direct && direct.mode === 'c') {
+        direct.lastUsedAt = now;
+        const expanded = this.collectResolvedChildren(
+          ch.z,
+          ch.x,
+          ch.y,
+          now,
+          localPinRanges,
+          localServerClusters,
+          filter,
+          localMissingFiltered,
+          2
+        );
+        if (!expanded) {
+          if (filter === 'global') {
+            if (direct.cluster) localServerClusters.push(direct.cluster);
+          } else {
+            const fk = `${filter}:${ck}`;
+            const cachedFiltered = this.filteredClusters.get(fk);
+            if (cachedFiltered === undefined) {
+              if (!seenMissingFiltered.has(fk) && !localSeenFiltered.has(fk)) {
+                localSeenFiltered.add(fk);
+                localMissingFiltered.push(ch);
+              }
+            } else if (cachedFiltered !== 'empty') {
+              localServerClusters.push(cachedFiltered);
+            }
+          }
+        }
+        continue;
+      }
+
+      // Recurse one more level if this child itself partially contains cached tiles
+      if (
+        depthLeft > 1 &&
+        this.expandPartialParent(
+          ch,
+          now,
+          filter,
+          depthLeft - 1,
+          localPinRanges,
+          localServerClusters,
+          localMissingGlobal,
+          localMissingFiltered,
+          localSeenGlobal,
+          localSeenFiltered
+        )
+      ) {
+        continue;
+      }
+
+      if (!seenMissingGlobal.has(ck) && !localSeenGlobal.has(ck)) {
+        localSeenGlobal.add(ck);
+        localMissingGlobal.push(ch);
+      }
+    }
+
+    // Keep zoom-out request count bounded (if exploding past cap, fall back to fetching parent tile once)
+    if (missingGlobalTiles.length + localMissingGlobal.length > 24) {
+      return false;
+    }
+
+    pinRanges.push(...localPinRanges);
+    serverClusters.push(...localServerClusters);
+    for (const mg of localMissingGlobal) {
+      const mk = tileKey(mg.z, mg.x, mg.y);
+      if (!seenMissingGlobal.has(mk)) {
+        seenMissingGlobal.add(mk);
+        missingGlobalTiles.push(mg);
+      }
+    }
+    for (const mf of localMissingFiltered) {
+      const fk = `${filter}:${tileKey(mf.z, mf.x, mf.y)}`;
+      if (!seenMissingFiltered.has(fk)) {
+        seenMissingFiltered.add(fk);
+        missingFilteredTiles.push(mf);
+      }
+    }
+    return true;
+  }
+
+  /**
    * Resolves a viewport tile list against cached tiles & pins.
    * Returns exact pins, unsplit server clusters, and ONLY the truly missing tiles to fetch.
    */
@@ -401,6 +537,24 @@ export class ArtifactCacheStore {
             }
           }
         }
+        continue;
+      }
+
+      // Zoom-out optimization: reuse cached child tiles and fetch only the outer missing siblings
+      if (
+        this.expandPartialParent(
+          t,
+          now,
+          filter,
+          2,
+          pinRanges,
+          serverClusters,
+          missingGlobalTiles,
+          missingFilteredTiles,
+          seenMissingGlobal,
+          seenMissingFiltered
+        )
+      ) {
         continue;
       }
 
