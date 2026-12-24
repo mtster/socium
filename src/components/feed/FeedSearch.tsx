@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ArrowLeft, Search, X } from 'lucide-react';
 import { supabase } from '@/src/lib/supabase';
@@ -28,10 +28,23 @@ interface FeedSearchProps {
 
 const PAGE_SIZE = 12;
 const MAX_CACHE_ENTRIES = 30;
-const DEBOUNCE_MS = 280;
+const DEBOUNCE_MS = 260;
+const PANEL_EASE = [0.22, 1, 0.36, 1] as const;
+
+function stripEmail(val: string | null | undefined): string {
+  if (!val) return '';
+  if (val.includes('@')) {
+    const parts = val.split('@');
+    if (parts[1] && parts[1].includes('.')) {
+      return parts[0];
+    }
+  }
+  return val;
+}
 
 export default function FeedSearch({ currentUserId, onClose, onUserClick }: FeedSearchProps) {
   const [query, setQuery] = useState('');
+  const [matchedQuery, setMatchedQuery] = useState('');
   const [users, setUsers] = useState<SearchUser[]>([]);
   const [posts, setPosts] = useState<Post[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -48,15 +61,12 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
   const cacheRef = useRef<Map<string, SearchCacheEntry>>(new Map());
   const activeQueryRef = useRef('');
 
-  // Auto-focus after pill expands cleanly
-  useEffect(() => {
-    const t = window.setTimeout(() => {
-      inputRef.current?.focus({ preventScroll: true });
-    }, 120);
-    return () => window.clearTimeout(t);
+  // Focus synchronously inside layout commit so mobile Safari opens the keyboard immediately
+  useLayoutEffect(() => {
+    inputRef.current?.focus({ preventScroll: true });
   }, []);
 
-  // Close on Escape key (desktop convenience)
+  // Close on Escape key
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -83,6 +93,7 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
       if (trimmed.length < 2) {
         requestIdRef.current += 1;
         activeQueryRef.current = '';
+        setMatchedQuery('');
         setIsSearching(false);
         setIsLoadingMore(false);
         setHasSearchedOnce(false);
@@ -99,6 +110,7 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
         if (cached) {
           requestIdRef.current += 1;
           activeQueryRef.current = trimmed;
+          setMatchedQuery(trimmed);
           setUsers(cached.users);
           setPosts(cached.posts);
           setHasMore(cached.hasMore);
@@ -147,6 +159,8 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
         const nextPosts: Post[] = Array.isArray(data?.posts) ? data.posts : [];
         const nextHasMore = Boolean(data?.has_more);
 
+        setMatchedQuery(trimmed);
+
         if (append) {
           setPosts((prev) => {
             const seen = new Set(prev.map((p) => p.id));
@@ -190,6 +204,7 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
     if (trimmed.length < 2) {
       requestIdRef.current += 1;
       activeQueryRef.current = '';
+      setMatchedQuery('');
       setIsSearching(false);
       setIsLoadingMore(false);
       setHasSearchedOnce(false);
@@ -201,11 +216,11 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
       return;
     }
 
-    // Serve cached result immediately with zero flicker
     const cached = cacheRef.current.get(trimmed.toLowerCase());
     if (cached) {
       requestIdRef.current += 1;
       activeQueryRef.current = trimmed;
+      setMatchedQuery(trimmed);
       setUsers(cached.users);
       setPosts(cached.posts);
       setHasMore(cached.hasMore);
@@ -241,7 +256,6 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
   }, [hasMore, isSearching, isLoadingMore, posts.length, runSearch]);
 
   const handleLikePost = async (postId: string, isLiked: boolean) => {
-    // Optimistically update local search results
     setPosts((prev) =>
       prev.map((p) =>
         p.id === postId
@@ -254,7 +268,6 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
       )
     );
 
-    // Sync Zustand main feed cache if present
     const { feedPosts, setFeedPosts } = useStore.getState();
     if (feedPosts.some((p) => p.id === postId)) {
       setFeedPosts(
@@ -270,7 +283,6 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
       );
     }
 
-    // Update query cache entry too
     const key = activeQueryRef.current.toLowerCase();
     const cached = cacheRef.current.get(key);
     if (cached) {
@@ -314,7 +326,6 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
         });
       }
     } catch {
-      // Revert cleanly on error
       if (activeQueryRef.current.length >= 2) {
         cacheRef.current.delete(key);
         runSearch(activeQueryRef.current, 0, false);
@@ -361,14 +372,17 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+      transition={{ duration: 0.24, ease: PANEL_EASE }}
       className="fixed inset-0 z-[95] bg-black flex flex-col overflow-hidden max-w-lg mx-auto"
     >
-      {/* Header: Facebook-style expanding magnifying glass pill */}
-      <div className="shrink-0 h-14 px-3 pt-[env(safe-area-inset-top)] box-content flex items-center gap-2 border-b border-white/10 bg-black/95 relative z-20">
+      {/* Header: matches Add Connections pill design + smooth expand & collapse */}
+      <div className="shrink-0 h-14 px-3 pt-[env(safe-area-inset-top)] box-content flex items-center gap-2 border-b border-white/10 bg-black relative z-20">
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => {
+            inputRef.current?.blur();
+            onClose();
+          }}
           aria-label="Back to feed"
           className="w-9 h-9 rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/10 active:scale-90 transition-all shrink-0"
         >
@@ -377,15 +391,16 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
 
         <div className="flex-1 flex justify-end min-w-0">
           <motion.div
-            initial={{ width: '40px', opacity: 0.85 }}
+            initial={{ width: '40px', opacity: 0.7 }}
             animate={{ width: '100%', opacity: 1 }}
-            exit={{ width: '40px', opacity: 0.6 }}
-            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-            className="h-10 rounded-full bg-white/[0.10] border border-white/10 flex items-center px-3.5 gap-2.5 overflow-hidden focus-within:bg-white/[0.14] focus-within:border-white/25 transition-colors"
+            exit={{ width: '40px', opacity: 0.4 }}
+            transition={{ duration: 0.26, ease: PANEL_EASE }}
+            className="h-10 rounded-full bg-white/5 border border-white/10 flex items-center px-3.5 gap-2.5 overflow-hidden focus-within:ring-1 focus-within:ring-white/20 transition-shadow"
           >
-            <Search size={17} className="text-white/55 shrink-0" />
+            <Search size={17} className="text-white/40 shrink-0" />
             <input
               ref={inputRef}
+              autoFocus
               type="search"
               enterKeyHint="search"
               value={query}
@@ -398,7 +413,7 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
                 }
               }}
               placeholder="Search people & posts"
-              className="flex-1 min-w-0 bg-transparent text-[15px] text-white placeholder:text-white/40 outline-none border-none [&::-webkit-search-cancel-button]:hidden"
+              className="flex-1 min-w-0 bg-transparent text-[14px] font-medium text-white placeholder:text-white/40 outline-none border-none [&::-webkit-search-cancel-button]:hidden"
             />
             {query.length > 0 && (
               <button
@@ -408,7 +423,7 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
                   setQuery('');
                   inputRef.current?.focus({ preventScroll: true });
                 }}
-                className="w-5 h-5 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white/80 shrink-0 active:scale-90 transition-all"
+                className="w-5 h-5 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 shrink-0 active:scale-90 transition-all"
               >
                 <X size={12} />
               </button>
@@ -442,19 +457,7 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
           ref={scrollRef}
           className="h-full overflow-y-auto overscroll-contain no-scrollbar pb-[max(24px,env(safe-area-inset-bottom))]"
         >
-          {!showResults ? (
-            <motion.div
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.22 }}
-              className="px-8 py-24 text-center"
-            >
-              <p className="text-sm font-medium text-white/40">Search people & posts</p>
-              <p className="text-xs text-white/22 mt-1.5">
-                Works with partial words and typos too.
-              </p>
-            </motion.div>
-          ) : migrationMissing ? (
+          {!showResults ? null : migrationMissing ? (
             <div className="px-6 py-16 text-center">
               <p className="text-sm font-semibold text-white/80">Feed search isn&apos;t set up yet</p>
               <p className="text-xs text-white/40 mt-2 leading-relaxed max-w-xs mx-auto">
@@ -467,7 +470,7 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
             </div>
           ) : hasAnyResults ? (
             <div className="pt-2">
-              {/* Compact horizontal People strip */}
+              {/* Compact horizontal People strip (no emails/handles below names) */}
               {users.length > 0 && (
                 <section className="pb-3 border-b border-white/10">
                   <div className="px-4 pt-2 pb-2.5 flex items-center justify-between">
@@ -477,7 +480,7 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
                   </div>
                   <div className="flex items-start gap-3 px-4 overflow-x-auto no-scrollbar pb-1">
                     {users.map((u) => {
-                      const displayName = u.full_name || u.username || 'User';
+                      const displayName = stripEmail(u.full_name || u.username) || 'User';
                       return (
                         <button
                           key={u.id}
@@ -502,11 +505,6 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
                           <span className="w-full text-[11px] font-medium text-white/85 truncate text-center">
                             {displayName}
                           </span>
-                          {u.username && (
-                            <span className="w-full text-[10px] text-white/38 truncate text-center -mt-1">
-                              @{u.username}
-                            </span>
-                          )}
                         </button>
                       );
                     })}
@@ -514,7 +512,7 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
                 </section>
               )}
 
-              {/* Matching Posts */}
+              {/* Matching Posts with subtle white match overlay */}
               {posts.length > 0 && (
                 <section>
                   {users.length > 0 && (
@@ -534,6 +532,7 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
                         onLike={handleLikePost}
                         onRefetch={handleRefetch}
                         disableMountAnimation
+                        highlightQuery={matchedQuery}
                       />
                     </div>
                   ))}
@@ -553,9 +552,6 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
               className="px-8 py-24 text-center"
             >
               <p className="text-sm font-medium text-white/45">No matches found</p>
-              <p className="text-xs text-white/25 mt-1">
-                Try a different keyword or name.
-              </p>
             </motion.div>
           ) : null}
         </div>

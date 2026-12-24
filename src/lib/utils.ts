@@ -16,16 +16,95 @@ export function formatDate(date: string) {
   }).format(new Date(date));
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildHighlightRegex(query: string): RegExp | null {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return null;
+
+  // 1. Exact phrase match
+  const exactPattern = escapeRegExp(trimmed);
+
+  // 2. Individual meaningful words (>= 2 chars)
+  const words = trimmed
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2);
+  const wordPatterns = words.length > 1 ? words.map(escapeRegExp) : [];
+
+  // 3. Word-boundary tight subsequence for dropped-letter queries like "mrNin" -> "Monday Morning"
+  const clean = trimmed.toLowerCase().replace(/[^a-z0-9]/g, '');
+  let subseqPattern: string | null = null;
+  if (clean.length >= 4 && clean.length <= 14) {
+    subseqPattern = `\\b${clean.split('').join('[^\\n]{0,8}')}[a-z0-9]*`;
+  }
+
+  const branches = [exactPattern, ...wordPatterns];
+  if (subseqPattern) branches.push(subseqPattern);
+
+  try {
+    return new RegExp(`(${branches.join('|')})`, 'gi');
+  } catch {
+    return null;
+  }
+}
+
+function renderHighlightedSegment(
+  segment: string,
+  highlightRegex: RegExp | null,
+  keyPrefix: string
+): React.ReactNode {
+  if (!segment || !highlightRegex) return segment;
+
+  highlightRegex.lastIndex = 0;
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = highlightRegex.exec(segment)) !== null) {
+    if (m[0].length === 0) {
+      highlightRegex.lastIndex += 1;
+      continue;
+    }
+    if (m.index > cursor) {
+      nodes.push(segment.slice(cursor, m.index));
+    }
+    nodes.push(
+      React.createElement(
+        'mark',
+        {
+          key: `${keyPrefix}-hl-${m.index}`,
+          className:
+            'bg-white/18 text-white rounded-[4px] px-[2px] -mx-[1px] ring-1 ring-white/12',
+        },
+        m[0]
+      )
+    );
+    cursor = m.index + m[0].length;
+  }
+
+  if (nodes.length === 0) return segment;
+  if (cursor < segment.length) {
+    nodes.push(segment.slice(cursor));
+  }
+  return nodes;
+}
+
 export function renderClickableAndMentionText(
   text: string,
-  onUserClick?: (userId: string) => void
+  onUserClick?: (userId: string) => void,
+  highlightQuery?: string
 ): React.ReactNode {
   if (!text) return '';
+
+  const highlightRegex = highlightQuery ? buildHighlightRegex(highlightQuery) : null;
 
   // Match URL or Match Mentions: @[Name](mention:UUID)
   const regex = /(https?:\/\/[^\s]+)|@\[([^\]]+)\]\((?:mention:)?([a-zA-Z0-9\-_]+)\)/gi;
 
-  const parts = [];
+  const parts: React.ReactNode[] = [];
   let lastIndex = 0;
   let match;
 
@@ -34,10 +113,12 @@ export function renderClickableAndMentionText(
 
     // Add preceding plain text
     if (index > lastIndex) {
-      parts.push(text.substring(lastIndex, index));
+      parts.push(
+        renderHighlightedSegment(text.substring(lastIndex, index), highlightRegex, `seg-${index}`)
+      );
     }
 
-    const [fullMatch, urlGroup, mentionNameGroup, mentionIdGroup] = match;
+    const [, urlGroup, mentionNameGroup, mentionIdGroup] = match;
 
     if (urlGroup) {
       // It's a URL
@@ -68,7 +149,7 @@ export function renderClickableAndMentionText(
             },
             className: "text-blue-400 font-semibold hover:underline cursor-pointer inline align-baseline select-text"
           },
-          mentionNameGroup
+          renderHighlightedSegment(mentionNameGroup, highlightRegex, `mn-${index}`)
         )
       );
     }
@@ -77,7 +158,9 @@ export function renderClickableAndMentionText(
   }
 
   if (lastIndex < text.length) {
-    parts.push(text.substring(lastIndex));
+    parts.push(
+      renderHighlightedSegment(text.substring(lastIndex), highlightRegex, `tail-${lastIndex}`)
+    );
   }
 
   return parts.length > 0 ? parts : text;

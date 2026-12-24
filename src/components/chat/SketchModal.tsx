@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Undo2, Trash2, SendHorizonal, X } from 'lucide-react';
+import { Undo2, Redo2, Trash2, SendHorizonal, X } from 'lucide-react';
 import { cn } from '@/src/lib/utils';
 import {
   SketchRatio,
@@ -30,22 +30,89 @@ interface SketchModalProps {
 
 type ActivePopover = 'none' | 'bg' | 'pen' | 'ratio';
 
+interface HistoryState {
+  past: SketchStroke[][];
+  present: SketchStroke[];
+  future: SketchStroke[][];
+}
+
+interface ViewTransform {
+  scale: number;
+  x: number;
+  y: number;
+}
+
+const MAX_HISTORY = 60;
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 4.5;
+const MODAL_EASE = [0.22, 1, 0.36, 1] as const;
+
 export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: SketchModalProps) {
   const [ratio, setRatio] = useState<SketchRatio>(SKETCH_DEFAULT_RATIO);
   const [bgColor, setBgColor] = useState<string>(SKETCH_DEFAULT_BG);
   const [penColor, setPenColor] = useState<string>(SKETCH_DEFAULT_PEN);
   const [strokeSize, setStrokeSize] = useState<number>(SKETCH_DEFAULT_SIZE);
-  const [strokes, setStrokes] = useState<SketchStroke[]>([]);
+  const [history, setHistory] = useState<HistoryState>({
+    past: [],
+    present: [],
+    future: [],
+  });
   const [activePopover, setActivePopover] = useState<ActivePopover>('none');
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [sending, setSending] = useState(false);
+  const [viewTransform, setViewTransform] = useState<ViewTransform>({ scale: 1, x: 0, y: 0 });
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const canvasFrameRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const canvasDimsRef = useRef<{ cssW: number; cssH: number; dpr: number }>({ cssW: 320, cssH: 320, dpr: 1 });
-  const activeStrokeRef = useRef<SketchStroke | null>(null);
-  const activePointerIdRef = useRef<number | null>(null);
+  const baseRectRef = useRef<{ left: number; top: number; width: number; height: number }>({
+    left: 0,
+    top: 0,
+    width: 320,
+    height: 320,
+  });
 
+  const viewTransformRef = useRef<ViewTransform>({ scale: 1, x: 0, y: 0 });
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStartRef = useRef<{
+    distance: number;
+    midX: number;
+    midY: number;
+    scale: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const activeStrokeRef = useRef<SketchStroke | null>(null);
+  const activeStrokeStartedAtRef = useRef(0);
+  const activeDrawPointerIdRef = useRef<number | null>(null);
+
+  const strokes = history.present;
   const hasStrokes = strokes.length > 0;
+  const canUndo = history.past.length > 0;
+  const canRedo = history.future.length > 0;
+  const isZoomed = viewTransform.scale > 1.04;
+
+  const updateViewTransform = useCallback((next: ViewTransform) => {
+    const clampedScale = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, next.scale));
+    const { cssW, cssH } = canvasDimsRef.current;
+    const maxPanX = ((clampedScale - 1) * cssW) / 2 + 48;
+    const maxPanY = ((clampedScale - 1) * cssH) / 2 + 48;
+    const resolved: ViewTransform =
+      clampedScale <= 1.01
+        ? { scale: 1, x: 0, y: 0 }
+        : {
+            scale: clampedScale,
+            x: Math.max(-maxPanX, Math.min(maxPanX, next.x)),
+            y: Math.max(-maxPanY, Math.min(maxPanY, next.y)),
+          };
+    viewTransformRef.current = resolved;
+    setViewTransform(resolved);
+  }, []);
+
+  const resetZoom = useCallback(() => {
+    updateViewTransform({ scale: 1, x: 0, y: 0 });
+  }, [updateViewTransform]);
 
   const redrawAll = useCallback((strokeList: SketchStroke[], bg: string, liveStroke?: SketchStroke | null) => {
     const canvas = canvasRef.current;
@@ -66,6 +133,19 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
       drawStrokeToCanvas(ctx, liveStroke.p, liveStroke.c, liveStroke.w, cssW, cssH);
     }
     ctx.restore();
+  }, []);
+
+  const refreshBaseRect = useCallback(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const sRect = stage.getBoundingClientRect();
+    const { cssW, cssH } = canvasDimsRef.current;
+    baseRectRef.current = {
+      left: sRect.left + (sRect.width - cssW) / 2,
+      top: sRect.top + (sRect.height - cssH) / 2,
+      width: cssW,
+      height: cssH,
+    };
   }, []);
 
   const measureAndResize = useCallback(() => {
@@ -96,6 +176,13 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
     canvas.width = Math.max(1, Math.round(cssW * dpr));
     canvas.height = Math.max(1, Math.round(cssH * dpr));
 
+    baseRectRef.current = {
+      left: rect.left + (rect.width - cssW) / 2,
+      top: rect.top + (rect.height - cssH) / 2,
+      width: cssW,
+      height: cssH,
+    };
+
     redrawAll(strokes, bgColor, activeStrokeRef.current);
   }, [ratio, strokes, bgColor, redrawAll]);
 
@@ -115,76 +202,231 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
     redrawAll(strokes, bgColor, activeStrokeRef.current);
   }, [strokes, bgColor, redrawAll]);
 
-  const getNormalizedPoint = (e: React.PointerEvent<HTMLCanvasElement>): SketchPoint => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 1000;
-    const y = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 1000;
+  // Reset canvas zoom when ratio changes
+  useEffect(() => {
+    resetZoom();
+  }, [ratio, resetZoom]);
+
+  const getNormalizedPoint = (clientX: number, clientY: number): SketchPoint => {
+    refreshBaseRect();
+    const base = baseRectRef.current;
+    const { scale, x: tx, y: ty } = viewTransformRef.current;
+    const centerX = base.left + base.width / 2;
+    const centerY = base.top + base.height / 2;
+
+    // Invert CSS transform: translate(tx, ty) scale(scale) around canvas center
+    const localX = (clientX - centerX - tx) / scale + base.width / 2;
+    const localY = (clientY - centerY - ty) / scale + base.height / 2;
+
     return {
-      x: Math.max(0, Math.min(1000, x)),
-      y: Math.max(0, Math.min(1000, y)),
+      x: Math.max(0, Math.min(1000, (localX / Math.max(1, base.width)) * 1000)),
+      y: Math.max(0, Math.min(1000, (localY / Math.max(1, base.height)) * 1000)),
     };
   };
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (sending) return;
-    if (activePointerIdRef.current !== null) return;
+  const commitStroke = useCallback((stroke: SketchStroke) => {
+    setHistory((prev) => ({
+      past: [...prev.past.slice(-(MAX_HISTORY - 1)), prev.present],
+      present: [...prev.present, stroke],
+      future: [],
+    }));
+  }, []);
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (sending || showCancelConfirm) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+
     if (activePopover !== 'none') setActivePopover('none');
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    e.preventDefault();
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {}
-    activePointerIdRef.current = e.pointerId;
+    if (activePointersRef.current.size === 2) {
+      // Transition cleanly into two-finger pinch-zoom + pan
+      const live = activeStrokeRef.current;
+      if (live) {
+        const elapsed = Date.now() - activeStrokeStartedAtRef.current;
+        const first = live.p[0];
+        const last = live.p[live.p.length - 1];
+        const dist = first && last ? Math.hypot(last.x - first.x, last.y - first.y) : 0;
+        // Cancel accidental dot/tiny smudge when placing the 2nd finger
+        if (elapsed < 160 || dist < 18) {
+          activeStrokeRef.current = null;
+          redrawAll(strokes, bgColor, null);
+        } else {
+          commitStroke(live);
+          activeStrokeRef.current = null;
+        }
+        activeDrawPointerIdRef.current = null;
+      }
 
-    const pt = getNormalizedPoint(e);
-    const stroke: SketchStroke = {
-      c: penColor,
-      w: strokeSize,
-      p: [pt],
-    };
-    activeStrokeRef.current = stroke;
-    redrawAll(strokes, bgColor, stroke);
+      const pts = Array.from(activePointersRef.current.values()) as Array<{ x: number; y: number }>;
+      const p0 = pts[0];
+      const p1 = pts[1];
+      pinchStartRef.current = {
+        distance: Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y)),
+        midX: (p0.x + p1.x) / 2,
+        midY: (p0.y + p1.y) / 2,
+        scale: viewTransformRef.current.scale,
+        x: viewTransformRef.current.x,
+        y: viewTransformRef.current.y,
+      };
+      e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {}
+      return;
+    }
+
+    if (activePointersRef.current.size === 1) {
+      // Only start drawing when touching inside the canvas frame
+      const canvasEl = canvasRef.current;
+      if (!canvasEl) return;
+      const cRect = canvasEl.getBoundingClientRect();
+      const insideCanvas =
+        e.clientX >= cRect.left &&
+        e.clientX <= cRect.right &&
+        e.clientY >= cRect.top &&
+        e.clientY <= cRect.bottom;
+      if (!insideCanvas) return;
+
+      e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {}
+      activeDrawPointerIdRef.current = e.pointerId;
+      activeStrokeStartedAtRef.current = Date.now();
+
+      const pt = getNormalizedPoint(e.clientX, e.clientY);
+      const stroke: SketchStroke = {
+        c: penColor,
+        w: strokeSize,
+        p: [pt],
+      };
+      activeStrokeRef.current = stroke;
+      redrawAll(strokes, bgColor, stroke);
+    }
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (activePointerIdRef.current !== e.pointerId) return;
-    const stroke = activeStrokeRef.current;
-    if (!stroke) return;
-    e.preventDefault();
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!activePointersRef.current.has(e.pointerId)) return;
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    const pt = getNormalizedPoint(e);
-    const prev = stroke.p[stroke.p.length - 1];
-    // Skip sub-pixel jitter
-    if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) < 1.5) return;
+    // Two-finger pinch-zoom + pan
+    if (activePointersRef.current.size >= 2 && pinchStartRef.current) {
+      e.preventDefault();
+      refreshBaseRect();
+      const base = baseRectRef.current;
+      const centerX = base.left + base.width / 2;
+      const centerY = base.top + base.height / 2;
 
-    stroke.p.push(pt);
-    redrawAll(strokes, bgColor, stroke);
+      const pts = Array.from(activePointersRef.current.values()) as Array<{ x: number; y: number }>;
+      const p0 = pts[0];
+      const p1 = pts[1];
+      const dist = Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y));
+      const midX = (p0.x + p1.x) / 2;
+      const midY = (p0.y + p1.y) / 2;
+
+      const start = pinchStartRef.current;
+      const nextScale = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, start.scale * (dist / start.distance)));
+      const ratioScale = nextScale / start.scale;
+
+      // Anchor zoom smoothly around the midpoint between fingers
+      const startRelX = start.midX - centerX - start.x;
+      const startRelY = start.midY - centerY - start.y;
+      const nextX = midX - centerX - startRelX * ratioScale;
+      const nextY = midY - centerY - startRelY * ratioScale;
+
+      updateViewTransform({ scale: nextScale, x: nextX, y: nextY });
+      return;
+    }
+
+    // Single-finger drawing
+    if (activeDrawPointerIdRef.current === e.pointerId && activeStrokeRef.current) {
+      e.preventDefault();
+      const stroke = activeStrokeRef.current;
+      const pt = getNormalizedPoint(e.clientX, e.clientY);
+      const prev = stroke.p[stroke.p.length - 1];
+      // Adjust jitter threshold for zoom level so detail strokes remain silky crisp
+      const minStep = 1.4 / Math.max(1, viewTransformRef.current.scale * 0.7);
+      if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) < minStep) return;
+
+      stroke.p.push(pt);
+      redrawAll(strokes, bgColor, stroke);
+    }
   };
 
-  const finishStroke = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (activePointerIdRef.current !== e.pointerId) return;
-    const stroke = activeStrokeRef.current;
-    activeStrokeRef.current = null;
-    activePointerIdRef.current = null;
+  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(e.pointerId);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {}
-    if (stroke && stroke.p.length > 0) {
-      setStrokes((prev) => [...prev, stroke]);
+
+    if (activePointersRef.current.size < 2 && pinchStartRef.current) {
+      pinchStartRef.current = null;
+      if (viewTransformRef.current.scale < 1.06) {
+        resetZoom();
+      }
+    }
+
+    if (activeDrawPointerIdRef.current === e.pointerId) {
+      const stroke = activeStrokeRef.current;
+      activeStrokeRef.current = null;
+      activeDrawPointerIdRef.current = null;
+      if (stroke && stroke.p.length > 0) {
+        commitStroke(stroke);
+      }
     }
   };
 
   const handleUndo = () => {
-    if (strokes.length === 0) return;
+    if (!canUndo) return;
     setActivePopover('none');
-    setStrokes((prev) => prev.slice(0, -1));
+    activeStrokeRef.current = null;
+    setHistory((prev) => {
+      if (prev.past.length === 0) return prev;
+      const previous = prev.past[prev.past.length - 1];
+      return {
+        past: prev.past.slice(0, -1),
+        present: previous,
+        future: [prev.present, ...prev.future.slice(0, MAX_HISTORY - 1)],
+      };
+    });
+  };
+
+  const handleRedo = () => {
+    if (!canRedo) return;
+    setActivePopover('none');
+    activeStrokeRef.current = null;
+    setHistory((prev) => {
+      if (prev.future.length === 0) return prev;
+      const next = prev.future[0];
+      return {
+        past: [...prev.past.slice(-(MAX_HISTORY - 1)), prev.present],
+        present: next,
+        future: prev.future.slice(1),
+      };
+    });
   };
 
   const handleClear = () => {
-    if (strokes.length === 0) return;
+    if (!hasStrokes) return;
     setActivePopover('none');
     activeStrokeRef.current = null;
-    setStrokes([]);
+    // Push current strokes onto undo stack so Clear is fully undoable!
+    setHistory((prev) => ({
+      past: [...prev.past.slice(-(MAX_HISTORY - 1)), prev.present],
+      present: [],
+      future: [],
+    }));
+  };
+
+  const handleCancelClick = () => {
+    if (sending) return;
+    setActivePopover('none');
+    if (hasStrokes || canUndo) {
+      setShowCancelConfirm(true);
+    } else {
+      onClose();
+    }
   };
 
   const handleSend = async () => {
@@ -195,7 +437,6 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
     try {
       const encoded = encodeSketch(strokes, ratio, bgColor);
       if (encoded.exceedsBudget) {
-        // Automatic fallback for extreme scribbles: flatten to WebP image
         const blob = await renderSketchToBlob(encoded.data, 'image/webp', 1080);
         if (blob) {
           await onSendFallbackImage(blob);
@@ -219,34 +460,42 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 24 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: 24 }}
-      transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+      initial={{ opacity: 0, scale: 0.96, y: 20 }}
+      animate={{ opacity: 1, scale: 1, y: 0 }}
+      exit={{ opacity: 0, scale: 0.96, y: 20 }}
+      transition={{ duration: 0.24, ease: MODAL_EASE }}
       className="fixed inset-0 z-[520] bg-black flex flex-col overflow-hidden select-none touch-none"
     >
       {/* Top Bar */}
       <div className="shrink-0 px-4 pt-[max(12px,env(safe-area-inset-top))] pb-3 flex items-center justify-between gap-2 z-20">
         <button
           type="button"
-          onClick={onClose}
+          onClick={handleCancelClick}
           disabled={sending}
-          aria-label="Cancel sketch"
-          className="h-9 px-3 rounded-full bg-white/10 text-white/90 hover:bg-white/15 active:scale-95 transition-all flex items-center gap-1.5 text-xs font-semibold"
+          aria-label="Close sketch"
+          className="w-9 h-9 rounded-full bg-white/10 text-white/90 hover:bg-white/15 active:scale-90 transition-all flex items-center justify-center"
         >
-          <X size={16} />
-          <span>Cancel</span>
+          <X size={18} />
         </button>
 
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={handleUndo}
-            disabled={!hasStrokes || sending}
-            aria-label="Undo last stroke"
+            disabled={!canUndo || sending}
+            aria-label="Undo"
             className="w-9 h-9 rounded-full bg-white/10 text-white hover:bg-white/15 active:scale-90 transition-all flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none"
           >
             <Undo2 size={17} />
+          </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={!canRedo || sending}
+            aria-label="Redo"
+            className="w-9 h-9 rounded-full bg-white/10 text-white hover:bg-white/15 active:scale-90 transition-all flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none"
+          >
+            <Redo2 size={17} />
           </button>
           <button
             type="button"
@@ -269,30 +518,52 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
         </div>
       </div>
 
-      {/* Live Canvas Stage */}
+      {/* Live Zoomable Canvas Stage (height never shifts when bottom popovers open) */}
       <div
         ref={stageRef}
-        onClick={() => activePopover !== 'none' && setActivePopover('none')}
-        className="flex-1 min-h-0 flex items-center justify-center relative"
+        onPointerDown={handleStagePointerDown}
+        onPointerMove={handleStagePointerMove}
+        onPointerUp={handleStagePointerUp}
+        onPointerCancel={handleStagePointerUp}
+        className="flex-1 min-h-0 flex items-center justify-center relative overflow-hidden touch-none"
       >
+        <AnimatePresence>
+          {isZoomed && (
+            <motion.button
+              key="zoom-reset-btn"
+              type="button"
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.16 }}
+              onClick={resetZoom}
+              className="absolute top-2 left-1/2 -translate-x-1/2 z-30 h-7 px-3 rounded-full bg-black/75 border border-white/15 text-[11px] font-bold text-white/90 backdrop-blur-md active:scale-95 transition-transform"
+            >
+              {viewTransform.scale.toFixed(1)}× · Reset
+            </motion.button>
+          )}
+        </AnimatePresence>
+
         <div
+          ref={canvasFrameRef}
+          style={{
+            transform: `translate3d(${viewTransform.x}px, ${viewTransform.y}px, 0) scale(${viewTransform.scale})`,
+            transformOrigin: 'center center',
+            willChange: 'transform',
+          }}
           className={cn(
-            'rounded-[22px] overflow-hidden shadow-[0_12px_48px_rgba(0,0,0,0.65)] transition-shadow',
+            'rounded-[22px] overflow-hidden shadow-[0_12px_48px_rgba(0,0,0,0.65)]',
             !isBgLight && 'ring-1 ring-white/15'
           )}
         >
           <canvas
             ref={canvasRef}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={finishStroke}
-            onPointerCancel={finishStroke}
-            className="block touch-none cursor-crosshair"
+            className="block touch-none cursor-crosshair pointer-events-none"
           />
         </div>
       </div>
 
-      {/* Minimal Bottom Toolbar + Contextual Popover */}
+      {/* Minimal Bottom Toolbar — popovers float ABOVE using absolute positioning so canvas NEVER shifts */}
       <div className="shrink-0 relative px-4 pt-2 pb-[max(18px,env(safe-area-inset-bottom))] z-20">
         <AnimatePresence mode="wait">
           {activePopover === 'bg' && (
@@ -301,8 +572,8 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
               initial={{ opacity: 0, y: 8, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 8, scale: 0.96 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-              className="mx-auto mb-3 max-w-sm bg-[#161616] border border-white/12 rounded-2xl px-3 py-2.5 shadow-2xl"
+              transition={{ duration: 0.16, ease: MODAL_EASE }}
+              className="absolute left-4 right-4 bottom-full mb-2.5 mx-auto max-w-sm bg-[#161616] border border-white/12 rounded-2xl px-3 py-2.5 shadow-2xl"
             >
               <div className="text-[10px] uppercase tracking-widest text-white/45 font-semibold mb-2 text-center">
                 Canvas Color
@@ -338,8 +609,8 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
               initial={{ opacity: 0, y: 8, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 8, scale: 0.96 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-              className="mx-auto mb-3 max-w-sm bg-[#161616] border border-white/12 rounded-2xl px-3 py-2.5 shadow-2xl"
+              transition={{ duration: 0.16, ease: MODAL_EASE }}
+              className="absolute left-4 right-4 bottom-full mb-2.5 mx-auto max-w-sm bg-[#161616] border border-white/12 rounded-2xl px-3 py-2.5 shadow-2xl"
             >
               <div className="text-[10px] uppercase tracking-widest text-white/45 font-semibold mb-2 text-center">
                 Pen Color
@@ -375,8 +646,8 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
               initial={{ opacity: 0, y: 8, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 8, scale: 0.96 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-              className="mx-auto mb-3 max-w-xs bg-[#161616] border border-white/12 rounded-2xl p-1.5 shadow-2xl flex items-center gap-1"
+              transition={{ duration: 0.16, ease: MODAL_EASE }}
+              className="absolute left-4 right-4 bottom-full mb-2.5 mx-auto max-w-xs bg-[#161616] border border-white/12 rounded-2xl p-1.5 shadow-2xl flex items-center gap-1"
             >
               {SKETCH_RATIOS.map((opt) => {
                 const selected = ratio === opt.id;
@@ -403,9 +674,8 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
           )}
         </AnimatePresence>
 
-        {/* Single-row minimal control bar */}
+        {/* Fixed-height single-row control bar */}
         <div className="mx-auto max-w-sm h-13 bg-white/[0.08] border border-white/10 rounded-full px-3 flex items-center justify-between gap-2 backdrop-blur-xl">
-          {/* Ratio */}
           <button
             type="button"
             onClick={() => togglePopover('ratio')}
@@ -421,7 +691,6 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
 
           <div className="w-px h-5 bg-white/12" />
 
-          {/* Background color */}
           <button
             type="button"
             onClick={() => togglePopover('bg')}
@@ -440,7 +709,6 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
             <span>BG</span>
           </button>
 
-          {/* Pen color */}
           <button
             type="button"
             onClick={() => togglePopover('pen')}
@@ -461,7 +729,6 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
 
           <div className="w-px h-5 bg-white/12" />
 
-          {/* 3-dot Stroke Size Selector */}
           <div className="flex items-center gap-1.5">
             {SKETCH_STROKE_SIZES.map((sz) => {
               const selected = strokeSize === sz.w;
@@ -489,6 +756,53 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
           </div>
         </div>
       </div>
+
+      {/* Socium Confirmation Modal on Cancel */}
+      <AnimatePresence>
+        {showCancelConfirm && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={() => setShowCancelConfirm(false)}
+            className="fixed inset-0 z-[560] flex items-center justify-center p-6 bg-black/80 backdrop-blur-md"
+          >
+            <motion.div
+              initial={{ scale: 0.92, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.92, opacity: 0 }}
+              transition={{ duration: 0.18, ease: MODAL_EASE }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm bg-[#1c1c1c] border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6"
+            >
+              <h4 className="text-[17px] font-bold text-white text-center">
+                Discard this sketch?
+              </h4>
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowCancelConfirm(false)}
+                  className="w-full py-3 rounded-2xl bg-white text-black font-bold text-[14px] active:scale-95 transition-all text-center"
+                >
+                  Keep
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCancelConfirm(false);
+                    onClose();
+                  }}
+                  className="w-full py-3 rounded-2xl bg-red-600 text-white font-bold text-[14px] active:scale-95 transition-all text-center"
+                >
+                  Discard
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 }

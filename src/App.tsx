@@ -873,7 +873,6 @@ export default function App() {
             currentUserId={session.user.id}
             onClose={() => setIsFeedSearchOpen(false)}
             onUserClick={(uid) => {
-              setIsFeedSearchOpen(false);
               handleUserClick(uid);
             }}
           />

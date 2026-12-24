@@ -7,8 +7,7 @@ import { AudioPlayer } from './AudioPlayer';
 import { FullscreenImageViewer } from './FullscreenImageViewer';
 import { FullscreenVideoPlayer } from './FullscreenVideoPlayer';
 import { SketchModal } from './SketchModal';
-import { FullscreenSketchViewer } from './SketchMessageView';
-import { SketchData, parseSketchMetadata, saveSketchAsPng } from '@/src/lib/sketch';
+import { SketchData, parseSketchMetadata, renderSketchToBlob, saveSketchToDevice } from '@/src/lib/sketch';
 import { useChatRoom } from './useChatRoom';
 import { usePeerPresence } from './usePeerPresence';
 import { ChatListItemType } from '@/src/types/chat';
@@ -696,6 +695,25 @@ export function ChatRoom({ currentUserId, activeChat, onClose, onOpenProfile, op
   const [isVideoTooLong, setIsVideoTooLong] = React.useState(false);
   const [showSketchModal, setShowSketchModal] = React.useState(false);
   const [viewingSketch, setViewingSketch] = React.useState<SketchData | null>(null);
+  const [viewingSketchUrl, setViewingSketchUrl] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+    if (!viewingSketch) {
+      setViewingSketchUrl(null);
+      return;
+    }
+    renderSketchToBlob(viewingSketch, 'image/webp', 1200).then((blob) => {
+      if (!active || !blob) return;
+      createdUrl = URL.createObjectURL(blob);
+      setViewingSketchUrl(createdUrl);
+    });
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [viewingSketch]);
 
   React.useEffect(() => {
     setIsVideoTooLong(false);
@@ -944,16 +962,16 @@ export function ChatRoom({ currentUserId, activeChat, onClose, onOpenProfile, op
                 </button>
              </div>
            </div>
-           <AnimatePresence>
+           <AnimatePresence initial={false}>
              {showFeatures && (
-                <motion.div 
-                  initial={{ height: 0, opacity: 0, scale: 0.95 }} 
-                  animate={{ height: 'auto', opacity: 1, scale: 1 }} 
-                  exit={{ height: 0, opacity: 0, scale: 0.95 }} 
-                  transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                  className="overflow-hidden mt-4 px-2 pb-2 origin-top"
+                <motion.div
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: 'auto', opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                  className="overflow-hidden"
                 >
-                  <div className="grid grid-cols-5 gap-2">
+                  <div className="grid grid-cols-5 gap-2 pt-4 pb-2 px-2">
                     <button type="button" className="flex flex-col items-center gap-2" onClick={() => cameraInputRef.current?.click()}><div className="w-12 h-12 rounded-full bg-white/10 border border-white/10 flex items-center justify-center"><Camera size={21} /></div><span className="text-[10px] text-white/50">Camera</span></button>
                     <button type="button" className="flex flex-col items-center gap-2" onClick={() => fileInputRef.current?.click()}><div className="w-12 h-12 rounded-full bg-white/10 border border-white/10 flex items-center justify-center"><ImageIcon size={21} /></div><span className="text-[10px] text-white/50">Photos</span></button>
                     <button type="button" className="flex flex-col items-center gap-2" onClick={() => { setShowFeatures(false); setShowSketchModal(true); }}><div className="w-12 h-12 rounded-full bg-white/10 border border-white/10 flex items-center justify-center"><PenTool size={20} /></div><span className="text-[10px] text-white/50">Sketch</span></button>
@@ -1117,10 +1135,11 @@ export function ChatRoom({ currentUserId, activeChat, onClose, onOpenProfile, op
       </AnimatePresence>
 
       <AnimatePresence>
-        {viewingSketch && (
-          <FullscreenSketchViewer
-            sketch={viewingSketch}
+        {viewingSketch && viewingSketchUrl && (
+          <FullscreenImageViewer
+            src={viewingSketchUrl}
             onClose={() => setViewingSketch(null)}
+            onSave={() => saveSketchToDevice(viewingSketch, 'socium-sketch')}
           />
         )}
       </AnimatePresence>
@@ -1130,7 +1149,7 @@ export function ChatRoom({ currentUserId, activeChat, onClose, onOpenProfile, op
             {contextMenu.message.content && <button className="w-full flex items-center px-4 py-2.5 text-[13px] font-medium text-white hover:bg-white/10 gap-3 transition-colors" onClick={() => { navigator.clipboard.writeText(contextMenu.message.content!); handleLongPress(null as any, null); }}><Copy size={16} className="text-white/50" />Copy Text</button>}
             
             {(contextMenu.message.media_type === 'image' || contextMenu.message.media_type === 'video' || contextMenu.message.media_type === 'audio') && <button className="w-full flex items-center px-4 py-2.5 text-[13px] font-medium text-white hover:bg-white/10 gap-3 transition-colors" onClick={() => { saveToDevice(contextMenu.message.media_url!, 'socium', contextMenu.message.media_type as string); handleLongPress(null as any, null); }}><Download size={16} className="text-white/50" />Save</button>}
-            {contextMenu.message.media_type === 'sketch' && <button className="w-full flex items-center px-4 py-2.5 text-[13px] font-medium text-white hover:bg-white/10 gap-3 transition-colors" onClick={() => { const sk = parseSketchMetadata(contextMenu.message.metadata); if (sk) saveSketchAsPng(sk, 'socium-sketch'); handleLongPress(null as any, null); }}><Download size={16} className="text-white/50" />Save PNG</button>}
+            {contextMenu.message.media_type === 'sketch' && <button className="w-full flex items-center px-4 py-2.5 text-[13px] font-medium text-white hover:bg-white/10 gap-3 transition-colors" onClick={() => { const sk = parseSketchMetadata(contextMenu.message.metadata); if (sk) saveSketchToDevice(sk, 'socium-sketch'); handleLongPress(null as any, null); }}><Download size={16} className="text-white/50" />Save</button>}
 
             {contextMenu && (
               contextMenu.message.media_type === 'image' || 

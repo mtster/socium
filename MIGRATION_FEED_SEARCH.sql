@@ -1,8 +1,8 @@
 -- ============================================================================
--- Socium Feed Search Migration (Users + Posts with Fuzzy Trigram Matching)
+-- Socium Feed Search Migration (Users + Posts with Tight Fuzzy Matching)
 -- Safe & Idempotent: Run once in Supabase SQL Editor.
--- Zero embeddings/vectors required; uses PostgreSQL pg_trgm + bounded
--- subsequence skeleton fallback (e.g. "mrNin" -> "Monday Morning").
+-- Zero embeddings/vectors required; uses PostgreSQL pg_trgm + strict
+-- word-boundary subsequence fallback (e.g. "mrNin" -> "Monday Morning").
 -- ============================================================================
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA extensions;
@@ -29,9 +29,9 @@ AS $$
   SELECT replace(replace(replace(p_text, '\', '\\'), '%', '\%'), '_', '\_');
 $$;
 
--- 4. Helper: build a safe, bounded case-insensitive subsequence regex
---    e.g. "mrNin" -> "m.{0,10}r.{0,10}n.{0,10}i.{0,10}n"
---    Matches "Monday Morning" without catastrophic backtracking risk.
+-- 4. Helper: build a strict word-boundary subsequence regex
+--    e.g. "mrNin" -> "\mm.{0,8}r.{0,8}n.{0,8}i.{0,8}n"
+--    Matches "Monday Morning" cleanly while avoiding scattered false hits like "jdha".
 CREATE OR REPLACE FUNCTION public.socium_subsequence_regex(p_query TEXT)
 RETURNS TEXT
 LANGUAGE plpgsql
@@ -47,7 +47,8 @@ BEGIN
   v_clean := regexp_replace(lower(p_query), '[^a-z0-9]', '', 'g');
   v_len := char_length(v_clean);
 
-  IF v_len < 3 OR v_len > 16 THEN
+  -- Require at least 4 chars so short random combos don't match unrelated captions
+  IF v_len < 4 OR v_len > 14 THEN
     RETURN NULL;
   END IF;
 
@@ -55,7 +56,8 @@ BEGIN
     v_parts := array_append(v_parts, substr(v_clean, v_i, 1));
   END LOOP;
 
-  RETURN array_to_string(v_parts, '.{0,10}');
+  -- Anchor to a word boundary (\m) and cap gaps tightly (max 8 chars)
+  RETURN '\m' || array_to_string(v_parts, '[^\n]{0,8}');
 END;
 $$;
 
@@ -83,6 +85,7 @@ DECLARE
   v_humor_bot_id CONSTANT UUID := '00000000-0000-0000-0000-000000000001';
   v_q TEXT;
   v_q_lower TEXT;
+  v_q_len INT;
   v_like TEXT;
   v_subseq TEXT;
   v_limit INT;
@@ -97,7 +100,8 @@ BEGIN
   END IF;
 
   v_q := left(btrim(COALESCE(p_query, '')), 80);
-  IF char_length(v_q) < 2 THEN
+  v_q_len := char_length(v_q);
+  IF v_q_len < 2 THEN
     RETURN jsonb_build_object(
       'users', '[]'::jsonb,
       'posts', '[]'::jsonb,
@@ -111,7 +115,7 @@ BEGIN
   v_limit := LEAST(GREATEST(COALESCE(p_limit, 12), 1), 25);
   v_offset := LEAST(GREATEST(COALESCE(p_offset, 0), 0), 500);
 
-  -- A. Matching People (only returned on first page)
+  -- A. Matching People (strict similarity so "luksasdfha" drops "Luka" immediately)
   IF v_offset = 0 THEN
     WITH user_candidates AS (
       SELECT
@@ -120,26 +124,36 @@ BEGIN
         pr.username,
         pr.avatar_url,
         (
-          CASE WHEN lower(COALESCE(pr.username, '')) LIKE v_q_lower || '%' THEN 5.0 ELSE 0.0 END +
-          CASE WHEN lower(COALESCE(pr.full_name, '')) LIKE v_q_lower || '%' THEN 4.5 ELSE 0.0 END +
-          CASE WHEN COALESCE(pr.username, '') ILIKE '%' || v_like || '%' ESCAPE '\' THEN 2.5 ELSE 0.0 END +
-          CASE WHEN COALESCE(pr.full_name, '') ILIKE '%' || v_like || '%' ESCAPE '\' THEN 2.2 ELSE 0.0 END +
+          CASE WHEN lower(COALESCE(pr.full_name, '')) LIKE v_q_lower || '%' THEN 5.0 ELSE 0.0 END +
+          CASE WHEN lower(COALESCE(pr.username, '')) LIKE v_q_lower || '%' THEN 4.5 ELSE 0.0 END +
+          CASE WHEN COALESCE(pr.full_name, '') ILIKE '%' || v_like || '%' ESCAPE '\' THEN 2.6 ELSE 0.0 END +
+          CASE WHEN COALESCE(pr.username, '') ILIKE '%' || v_like || '%' ESCAPE '\' THEN 2.2 ELSE 0.0 END +
           GREATEST(
-            extensions.word_similarity(v_q, COALESCE(pr.full_name, '')),
-            extensions.word_similarity(v_q, COALESCE(pr.username, ''))
-          ) * 2.0
+            extensions.similarity(v_q_lower, lower(COALESCE(pr.full_name, ''))),
+            extensions.similarity(v_q_lower, lower(COALESCE(split_part(COALESCE(pr.username, ''), '@', 1), '')))
+          ) * 3.0
         ) AS score
       FROM public.profiles pr
       WHERE
-        pr.full_name ILIKE '%' || v_like || '%' ESCAPE '\'
-        OR pr.username ILIKE '%' || v_like || '%' ESCAPE '\'
-        OR extensions.word_similarity(v_q, COALESCE(pr.full_name, '')) >= 0.30
-        OR extensions.word_similarity(v_q, COALESCE(pr.username, '')) >= 0.30
+        -- Exact substring match on name or non-email part of username
+        COALESCE(pr.full_name, '') ILIKE '%' || v_like || '%' ESCAPE '\'
+        OR COALESCE(split_part(COALESCE(pr.username, ''), '@', 1), '') ILIKE '%' || v_like || '%' ESCAPE '\'
+        -- Tight full-string trigram similarity (drops matches once extra garbage chars appear)
         OR (
-          v_subseq IS NOT NULL
+          v_q_len >= 3
           AND (
-            COALESCE(pr.full_name, '') ~* v_subseq
-            OR COALESCE(pr.username, '') ~* v_subseq
+            extensions.similarity(v_q_lower, lower(COALESCE(pr.full_name, ''))) >= 0.36
+            OR extensions.similarity(v_q_lower, lower(COALESCE(split_part(COALESCE(pr.username, ''), '@', 1), ''))) >= 0.40
+            -- Allow typo tolerance against individual words of a full name (e.g. "lka" / "luka")
+            -- ONLY when query length is close to that word's length
+            OR (
+              extensions.word_similarity(v_q_lower, lower(COALESCE(pr.full_name, ''))) >= 0.55
+              AND EXISTS (
+                SELECT 1
+                FROM regexp_split_to_table(lower(COALESCE(pr.full_name, '')), '\s+') AS w
+                WHERE extensions.similarity(v_q_lower, w) >= 0.42
+              )
+            )
           )
         )
       ORDER BY score DESC, pr.full_name ASC NULLS LAST
@@ -161,7 +175,7 @@ BEGIN
     FROM user_candidates uc;
   END IF;
 
-  -- B. Matching Visible Posts (trigram + prefix/substring + bounded subsequence)
+  -- B. Matching Visible Posts (tight trigram + word-level check + strict word-boundary subsequence)
   WITH visible_posts AS (
     SELECT p.*
     FROM public.posts p
@@ -205,14 +219,23 @@ BEGIN
       vp.created_at,
       vp.updated_at,
       (
-        CASE WHEN lower(vp.caption) LIKE v_q_lower || '%' THEN 4.0 ELSE 0.0 END +
-        CASE WHEN vp.caption ILIKE '%' || v_like || '%' ESCAPE '\' THEN 2.5 ELSE 0.0 END +
-        extensions.word_similarity(v_q, vp.caption) * 2.2
+        CASE WHEN lower(vp.caption) LIKE v_q_lower || '%' THEN 5.0 ELSE 0.0 END +
+        CASE WHEN vp.caption ILIKE '%' || v_like || '%' ESCAPE '\' THEN 3.0 ELSE 0.0 END +
+        extensions.word_similarity(v_q_lower, lower(vp.caption)) * 2.5
       ) AS score
     FROM visible_posts vp
     WHERE
       vp.caption ILIKE '%' || v_like || '%' ESCAPE '\'
-      OR extensions.word_similarity(v_q, vp.caption) >= 0.22
+      OR (
+        v_q_len >= 3
+        AND extensions.word_similarity(v_q_lower, lower(vp.caption)) >= 0.44
+        AND EXISTS (
+          SELECT 1
+          FROM regexp_split_to_table(lower(vp.caption), '[^a-z0-9]+') AS w
+          WHERE char_length(w) >= 2
+            AND extensions.similarity(v_q_lower, w) >= 0.38
+        )
+      )
   ),
   matched_subseq AS (
     SELECT
@@ -225,7 +248,7 @@ BEGIN
       vp.is_profile_picture_update,
       vp.created_at,
       vp.updated_at,
-      (0.45 + extensions.word_similarity(v_q, vp.caption)) AS score
+      (0.55 + extensions.word_similarity(v_q_lower, lower(vp.caption))) AS score
     FROM (
       SELECT *
       FROM visible_posts

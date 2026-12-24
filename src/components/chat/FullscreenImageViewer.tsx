@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion } from 'motion/react';
 import { X, Download } from 'lucide-react';
 import { TransformWrapper, TransformComponent, type ReactZoomPanPinchRef } from 'react-zoom-pan-pinch';
@@ -11,12 +11,13 @@ interface FullscreenImageViewerProps {
 
 export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageViewerProps) {
   const [showControls, setShowControls] = useState(true);
-  const [scale, setScale] = useState(1);
+  const [isZoomed, setIsZoomed] = useState(false);
   const [dragY, setDragY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const transformRef = useRef<ReactZoomPanPinchRef | null>(null);
+  const scaleRef = useRef(1);
 
   const touchStartRef = useRef<{ x: number; y: number; time: number }>({ x: 0, y: 0, time: 0 });
   const isMultiTouchRef = useRef(false);
@@ -33,6 +34,12 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
         clearTimeout(singleTapTimerRef.current);
       }
     };
+  }, []);
+
+  const syncZoomState = useCallback((nextScale: number) => {
+    scaleRef.current = nextScale;
+    const zoomed = nextScale > 1.03;
+    setIsZoomed((prev) => (prev === zoomed ? prev : zoomed));
   }, []);
 
   const handleTouchStart = (e: React.TouchEvent) => {
@@ -62,7 +69,8 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
-    if (isMultiTouchRef.current || e.touches.length > 1 || scale > 1.02) {
+    // When zoomed in, let react-zoom-pan-pinch handle all panning seamlessly
+    if (isMultiTouchRef.current || e.touches.length > 1 || scaleRef.current > 1.03) {
       return;
     }
 
@@ -73,7 +81,6 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
     if (!isVerticalSwipeRef.current) {
       const absX = Math.abs(dx);
       const absY = Math.abs(dy);
-      // Lock into vertical swipe when downward/vertical motion dominates horizontal jitter
       if (absY > 8 && absY > absX * 1.15) {
         isVerticalSwipeRef.current = true;
         wasDraggedRef.current = true;
@@ -86,7 +93,6 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
     }
 
     if (isVerticalSwipeRef.current) {
-      // 1:1 silky tracking downward, subtle rubber-band resistance upward
       const trackedY = dy >= 0 ? dy : dy * 0.22;
       setDragY(trackedY);
     }
@@ -114,7 +120,7 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
 
     if (isVerticalSwipeRef.current) {
       const effectiveDrag = dy >= 0 ? dy : 0;
-      const velocityY = effectiveDrag / elapsed; // px/ms
+      const velocityY = effectiveDrag / elapsed;
 
       if (effectiveDrag > 95 || (effectiveDrag > 36 && velocityY > 0.42)) {
         isVerticalSwipeRef.current = false;
@@ -129,7 +135,6 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
       return;
     }
 
-    // Tap / Double-tap handling
     const isStationaryTap = Math.hypot(dx, dy) < 10;
     if (isStationaryTap) {
       const now = Date.now();
@@ -140,7 +145,6 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
       );
 
       if (timeSinceLastTap < 290 && distFromLastTap < 45) {
-        // Double tap -> zoom toggle
         if (singleTapTimerRef.current) {
           clearTimeout(singleTapTimerRef.current);
           singleTapTimerRef.current = null;
@@ -150,7 +154,7 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
         const currentScale = transformRef.current?.instance.transformState.scale || 1;
         if (currentScale > 1.05) {
           transformRef.current?.resetTransform(220, 'easeOut');
-          setScale(1);
+          syncZoomState(1);
         } else {
           const rect = containerRef.current?.getBoundingClientRect() || {
             left: 0,
@@ -166,7 +170,7 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
           const targetX = tapX - (targetScale / currentScale) * (tapX - currentX);
           const targetY = tapY - (targetScale / currentScale) * (tapY - currentY);
           transformRef.current?.setTransform(targetX, targetY, targetScale, 240, 'easeOut');
-          setScale(targetScale);
+          syncZoomState(targetScale);
         }
         return;
       }
@@ -176,13 +180,12 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
 
       if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
       singleTapTimerRef.current = setTimeout(() => {
-        setShowControls(prev => !prev);
+        setShowControls((prev) => !prev);
         singleTapTimerRef.current = null;
       }, 240);
     }
   };
 
-  // Desktop mouse click handler (ignored right after touch events so it never double-toggles)
   const handleDesktopClick = (e: React.MouseEvent) => {
     if (Date.now() - lastTouchEndTimeRef.current < 550) return;
     if (wasDraggedRef.current) {
@@ -191,7 +194,7 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
     }
     const target = e.target as HTMLElement;
     if (target.closest('button')) return;
-    setShowControls(prev => !prev);
+    setShowControls((prev) => !prev);
   };
 
   const positiveDrag = Math.max(0, dragY);
@@ -209,7 +212,7 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
       className="fixed inset-0 z-[600] select-none overflow-hidden touch-none"
       onClick={handleDesktopClick}
     >
-      {/* Top Action Buttons matching FullscreenVideoPlayer */}
+      {/* Top Action Buttons */}
       <div
         className="absolute top-0 left-0 right-0 z-[610] p-4 pt-safe flex items-center justify-between pointer-events-none transition-opacity duration-300"
         style={{ opacity: controlsOpacity }}
@@ -237,7 +240,7 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
         </button>
       </div>
 
-      {/* Swipe-Down + Pinch-Zoom Media Container */}
+      {/* Swipe-Down + Pinch-Zoom + Smooth Pan Media Container */}
       <div
         ref={containerRef}
         className="w-full h-full flex items-center justify-center"
@@ -259,26 +262,41 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
             minScale={1}
             maxScale={5}
             centerOnInit
-            doubleClick={{ disabled: true }}
+            centerZoomedOut
+            limitToBounds
+            smooth
+            doubleClick={{ disabled: false, mode: 'toggle', step: 2.4 }}
             pinch={{ disabled: false, step: 5 }}
             panning={{
-              disabled: scale <= 1.02,
+              disabled: !isZoomed,
               velocityDisabled: false,
+              lockAxisX: false,
+              lockAxisY: false,
+              excluded: ['button'],
             }}
-            wheel={{ disabled: false, step: 0.15 }}
+            wheel={{ disabled: false, step: 0.2 }}
             onTransformed={(ref) => {
-              setScale(ref.state.scale);
+              syncZoomState(ref.state.scale);
+            }}
+            onZoom={(ref) => {
+              syncZoomState(ref.state.scale);
             }}
             onZoomStop={(ref) => {
-              setScale(ref.state.scale);
-              if (ref.state.scale < 1.05) {
+              if (ref.state.scale < 1.04) {
                 ref.resetTransform(180, 'easeOut');
-                setScale(1);
+                syncZoomState(1);
+              } else {
+                syncZoomState(ref.state.scale);
               }
             }}
           >
             <TransformComponent
-              wrapperStyle={{ width: '100%', height: '100%', overflow: 'hidden' }}
+              wrapperStyle={{
+                width: '100%',
+                height: '100%',
+                overflow: 'hidden',
+                cursor: isZoomed ? 'grab' : 'default',
+              }}
               contentStyle={{
                 width: '100%',
                 height: '100%',
@@ -291,7 +309,7 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
                 src={src}
                 alt=""
                 draggable={false}
-                className="max-w-full max-h-screen object-contain pointer-events-none select-none"
+                className="max-w-full max-h-screen object-contain select-none"
               />
             </TransformComponent>
           </TransformWrapper>

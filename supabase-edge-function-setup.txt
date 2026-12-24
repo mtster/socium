@@ -139,6 +139,8 @@ serve(async (req) => {
     } else if (!bodyText) {
       if (message.media_type === 'image') {
         bodyText = 'Sent you an image';
+      } else if (message.media_type === 'sketch') {
+        bodyText = 'Sent you a sketch';
       } else if (message.media_type === 'video') {
         bodyText = 'Sent you a video';
       } else if (message.media_type === 'audio') {

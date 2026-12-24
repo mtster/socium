@@ -32,6 +32,7 @@ interface PostCardProps {
   onRefetch?: () => void;
   disableMountAnimation?: boolean;
   entranceDelay?: number;
+  highlightQuery?: string;
 }
 
 
@@ -46,7 +47,7 @@ async function fetchLikesPage(postId: string, from: number, to: number) {
     .range(from, to);
 }
 
-export default function PostCard({ post, currentUserId, onLike, onDelete, onUserClick, onRefetch, disableMountAnimation = false, entranceDelay }: PostCardProps) {
+export default function PostCard({ post, currentUserId, onLike, onDelete, onUserClick, onRefetch, disableMountAnimation = false, entranceDelay, highlightQuery }: PostCardProps) {
   const prefersReducedMotion = useReducedMotion();
   const { setSharePost } = useStore();
   const [showMenu, setShowMenu] = useState(false);
@@ -328,7 +329,7 @@ export default function PostCard({ post, currentUserId, onLike, onDelete, onUser
       {post.caption && (
         <div className="px-4 pb-3">
           <p className="text-sm leading-relaxed text-white/90 whitespace-pre-line">
-            {renderClickableAndMentionText(post.caption, onUserClick)}
+            {renderClickableAndMentionText(post.caption, onUserClick, highlightQuery)}
           </p>
         </div>
       )}

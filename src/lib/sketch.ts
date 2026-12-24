@@ -360,11 +360,14 @@ export function renderSketchToBlob(
   });
 }
 
-export async function saveSketchAsPng(sketch: SketchData, filename = 'socium-sketch') {
-  const blob = await renderSketchToBlob(sketch, 'image/png', 1440);
+export async function saveSketchToDevice(sketch: SketchData, filename = 'socium-sketch') {
+  const blob = await renderSketchToBlob(sketch, 'image/webp', 1080);
   if (!blob) return;
 
-  const file = new File([blob], `${filename}.png`, { type: 'image/png' });
+  const isWebp = blob.type === 'image/webp';
+  const ext = isWebp ? 'webp' : 'png';
+  const mime = isWebp ? 'image/webp' : 'image/png';
+  const file = new File([blob], `${filename}.${ext}`, { type: mime });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try {
       await navigator.share({ files: [file] });
@@ -379,12 +382,14 @@ export async function saveSketchAsPng(sketch: SketchData, filename = 'socium-ske
   const blobUrl = window.URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = blobUrl;
-  link.download = `${filename}.png`;
+  link.download = `${filename}.${ext}`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   setTimeout(() => window.URL.revokeObjectURL(blobUrl), 2000);
 }
+
+export const saveSketchAsPng = saveSketchToDevice;
 
 export function isLightHex(hex: string): boolean {
   if (!HEX_COLOR_RE.test(hex)) return true;

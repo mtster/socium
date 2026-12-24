@@ -1,14 +1,10 @@
 import React, { useEffect, useRef, useMemo } from 'react';
-import { createPortal } from 'react-dom';
-import { motion } from 'motion/react';
-import { X, Download } from 'lucide-react';
 import { cn } from '@/src/lib/utils';
 import {
   SketchData,
   getRatioDimensions,
   drawSketchToCanvas,
   parseSketchMetadata,
-  saveSketchAsPng,
   isLightHex,
 } from '@/src/lib/sketch';
 
@@ -75,102 +71,3 @@ export const SketchMessageView = React.memo(({ metadata, onOpenFullscreen }: Ske
     </button>
   );
 });
-
-interface FullscreenSketchViewerProps {
-  sketch: SketchData;
-  onClose: () => void;
-}
-
-export function FullscreenSketchViewer({ sketch, onClose }: FullscreenSketchViewerProps) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const render = () => {
-      const stage = stageRef.current;
-      const canvas = canvasRef.current;
-      if (!stage || !canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      const rect = stage.getBoundingClientRect();
-      const maxW = Math.max(200, rect.width - 32);
-      const maxH = Math.max(200, rect.height - 32);
-      const { vw, vh } = getRatioDimensions(sketch.r);
-      const aspect = vw / vh;
-
-      let cssW = maxW;
-      let cssH = cssW / aspect;
-      if (cssH > maxH) {
-        cssH = maxH;
-        cssW = cssH * aspect;
-      }
-      cssW = Math.floor(cssW);
-      cssH = Math.floor(cssH);
-
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-      canvas.style.width = `${cssW}px`;
-      canvas.style.height = `${cssH}px`;
-      canvas.width = Math.max(1, Math.round(cssW * dpr));
-      canvas.height = Math.max(1, Math.round(cssH * dpr));
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      drawSketchToCanvas(ctx, sketch, cssW, cssH);
-    };
-
-    render();
-    window.addEventListener('resize', render);
-    return () => window.removeEventListener('resize', render);
-  }, [sketch]);
-
-  if (typeof document === 'undefined') return null;
-
-  return createPortal(
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.18 }}
-      onClick={onClose}
-      className="fixed inset-0 z-[9999] bg-black/95 flex flex-col overflow-hidden select-none"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="shrink-0 px-4 pt-[max(14px,env(safe-area-inset-top))] pb-3 flex items-center justify-between"
-      >
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close sketch viewer"
-          className="w-10 h-10 rounded-full bg-white/15 text-white flex items-center justify-center active:scale-90 transition-transform"
-        >
-          <X size={20} />
-        </button>
-        <button
-          type="button"
-          onClick={() => saveSketchAsPng(sketch, 'socium-sketch')}
-          aria-label="Save sketch as PNG"
-          className="h-10 px-4 rounded-full bg-white/15 text-white text-xs font-semibold flex items-center gap-2 active:scale-95 transition-transform"
-        >
-          <Download size={16} />
-          <span>Save PNG</span>
-        </button>
-      </div>
-
-      <div
-        ref={stageRef}
-        className="flex-1 min-h-0 flex items-center justify-center pb-[max(16px,env(safe-area-inset-bottom))]"
-      >
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className={cn(
-            'rounded-[22px] overflow-hidden shadow-2xl',
-            !isLightHex(sketch.bg) && 'ring-1 ring-white/15'
-          )}
-        >
-          <canvas ref={canvasRef} className="block" />
-        </div>
-      </div>
-    </motion.div>,
-    document.body
-  );
-}
