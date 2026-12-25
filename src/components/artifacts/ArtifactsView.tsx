@@ -1361,7 +1361,8 @@ export default function ArtifactsView({
     setShowCreateModal(true);
   };
 
-  // Recenter IMMEDIATELY using live coordinates, then refine in background only if moved noticeably
+  // Purely recenter to live coordinates (zero background GPS call / dimming).
+  // Only prompts/requests location if we don't have coordinates yet (e.g. denied initial prompt).
   const handleRecenter = () => {
     const map = mapRef.current;
     const live = userCoordsRef.current;
@@ -1375,20 +1376,6 @@ export default function ArtifactsView({
         pitch: 0,
         duration: 420,
         essential: true,
-      });
-      requestUserLocation({ flyTo: false, silent: true, maximumAge: 0 }).then((fresh) => {
-        if (!fresh || !mapRef.current) return;
-        const movedMeters = haversineMeters(live.lat, live.lng, fresh.lat, fresh.lng);
-        if (movedMeters > 15) {
-          mapRef.current.flyTo({
-            center: [fresh.lng, fresh.lat],
-            zoom: Math.max(DEFAULT_USER_ZOOM, mapRef.current.getZoom()),
-            bearing: 0,
-            pitch: 0,
-            duration: 380,
-            essential: true,
-          });
-        }
       });
       return;
     }
@@ -1674,11 +1661,10 @@ export default function ArtifactsView({
         <button
           type="button"
           onClick={handleRecenter}
-          disabled={locating}
           aria-label="Center on my location and reset north"
-          className="w-11 h-11 rounded-full bg-black/80 border border-white/15 backdrop-blur-xl text-white/85 flex items-center justify-center p-0 leading-none shadow-[0_8px_24px_rgba(0,0,0,0.65)] active:scale-95 transition-transform disabled:opacity-60"
+          className="w-11 h-11 rounded-full bg-black/80 border border-white/15 backdrop-blur-xl text-white/85 flex items-center justify-center p-0 leading-none shadow-[0_8px_24px_rgba(0,0,0,0.65)] active:scale-95 transition-transform"
         >
-          <LocateFixed size={19} className={locating ? 'animate-pulse block shrink-0' : 'block shrink-0'} />
+          <LocateFixed size={19} className={!userCoords && locating ? 'animate-pulse block shrink-0' : 'block shrink-0'} />
         </button>
 
         <button

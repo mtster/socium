@@ -24,6 +24,26 @@ const cachedUnreadGroups = new Map<string, number>();
 const inFlightFeedUnseen = new Map<string, Promise<void>>();
 const pendingFeedUnseenRerun = new Set<string>();
 
+const CONN_CACHE_PREFIX = 'socium_conn_ids_';
+
+function readCachedConnIds(userId: string): string[] | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(`${CONN_CACHE_PREFIX}${userId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.filter((id): id is string => typeof id === 'string' && id.length > 0);
+  } catch {}
+  return null;
+}
+
+function writeCachedConnIds(userId: string, ids: string[]): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(`${CONN_CACHE_PREFIX}${userId}`, JSON.stringify(ids));
+  } catch {}
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('connectionsChanged', () => {
     cachedConnections = null;
@@ -204,6 +224,7 @@ export const useStore = create<AppState>((set, get) => ({
           .filter(Boolean) as string[];
 
         cachedConnections = { userId, ids, fetchedAt: Date.now() };
+        writeCachedConnIds(userId, ids);
         return ids;
       } finally {
         inFlightConnections.delete(userId);
@@ -463,7 +484,16 @@ export const useStore = create<AppState>((set, get) => ({
     const task = (async () => {
       set({ isFetchingFeedPosts: true });
       try {
-        const connIds = await get().fetchConnectionIds(currentUserId, refresh);
+        const cachedIds = !refresh ? readCachedConnIds(currentUserId) : null;
+        let connIds: string[];
+        if (cachedIds && cachedIds.length > 0) {
+          // Use cached connections immediately so feed posts fetch in 1 RTT instead of 2 sequential RTTs,
+          // and refresh connections silently in the background.
+          connIds = cachedIds;
+          void get().fetchConnectionIds(currentUserId, true);
+        } else {
+          connIds = await get().fetchConnectionIds(currentUserId, refresh);
+        }
 
         // Always include currentUserId, Admin ID and Humor Bot in feed connections
         const connectionIds = Array.from(new Set([

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Camera, Lock, MapPin, RefreshCw, ChevronRight, Globe, Users, ShieldCheck, Loader2, Trash2 } from 'lucide-react';
+import { X, Camera, Lock, MapPin, RefreshCw, ChevronRight, Globe, Users, ShieldCheck, Loader2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '@/src/lib/supabase';
 import { ArtifactDetail, ArtifactVisibilityMode } from '@/src/types';
@@ -171,6 +171,7 @@ export default function CreateArtifactModal({
     if (previewUrl && previewUrl.startsWith('blob:')) {
       URL.revokeObjectURL(previewUrl);
     }
+    const live = liveCoordsRef.current;
     setContent('');
     setRawImageFile(null);
     setExistingImageUrl(null);
@@ -179,10 +180,10 @@ export default function CreateArtifactModal({
     setAudience([]);
     setIsGeoLocked(false);
     setUnlockRadius(DEFAULT_UNLOCK_RADIUS_METERS);
+    setCoords(live ? { lat: live.lat, lng: live.lng } : null);
     setShowClearConfirm(false);
     setIsPreviewFullscreen(false);
     onSaveDraft?.(null);
-    onClose();
   };
 
   // Overwrite pinned coords INSTANTLY with the live background GPS position (0ms wait),
@@ -383,28 +384,27 @@ export default function CreateArtifactModal({
         >
           {/* Header */}
           <div className="shrink-0 border-b border-white/10 bg-black/95">
-            <div className="flex items-center justify-between px-4 h-14">
+            <div className="relative flex items-center justify-between px-4 h-14">
               <button
                 type="button"
                 onClick={handleCloseWithDraft}
-                className="min-w-[44px] min-h-[44px] -ml-2 flex items-center justify-center text-white/65 hover:text-white active:scale-95 transition-transform"
+                className="min-w-[44px] min-h-[44px] -ml-2 flex items-center justify-center text-white/65 hover:text-white active:scale-95 transition-transform z-10"
                 aria-label="Close"
               >
                 <X size={22} />
               </button>
-              <h2 className="text-[15px] font-semibold tracking-tight text-white">
+              <h2 className="absolute left-1/2 -translate-x-1/2 pointer-events-none text-[15px] font-semibold tracking-tight text-white whitespace-nowrap">
                 {isEditing ? 'Edit Artifact' : 'New Artifact'}
               </h2>
-              <div className="flex items-center gap-1 -mr-1">
+              <div className="flex items-center gap-1 -mr-1 z-10">
                 {hasDraftToClear && (
                   <button
                     type="button"
                     onClick={() => setShowClearConfirm(true)}
                     disabled={saving}
-                    aria-label="Clear draft"
-                    className="w-9 h-9 rounded-full flex items-center justify-center text-white/55 hover:text-red-400 hover:bg-white/[0.08] active:scale-95 transition-all disabled:opacity-30"
+                    className="min-h-[44px] px-2 flex items-center justify-center text-sm font-medium text-white/55 hover:text-white active:scale-95 transition-all disabled:opacity-30"
                   >
-                    <Trash2 size={16} />
+                    New
                   </button>
                 )}
                 <button
@@ -426,9 +426,9 @@ export default function CreateArtifactModal({
           </div>
 
           {/* Body */}
-          <div className="flex-1 overflow-y-auto px-4 py-5 space-y-6">
+          <div className="flex-1 overflow-y-auto px-4 pt-0 pb-5 space-y-6">
             {/* Location readout */}
-            <div className="flex items-center justify-between py-2.5 border-b border-white/10">
+            <div className="flex items-center justify-between py-3 border-b border-white/10">
               <div className="flex items-center gap-2.5 min-w-0">
                 <MapPin size={16} className="text-white/60 shrink-0" />
                 <div className="min-w-0">
@@ -452,9 +452,9 @@ export default function CreateArtifactModal({
                   onClick={handleRefreshCoords}
                   disabled={locating}
                   aria-label="Update coordinates to current location"
-                  className="w-8 h-8 rounded-full bg-white/[0.08] text-white/80 hover:bg-white/[0.14] active:scale-90 transition-all flex items-center justify-center shrink-0"
+                  className="p-1.5 -mr-1 text-white/75 hover:text-white active:scale-90 transition-all flex items-center justify-center shrink-0"
                 >
-                  <RefreshCw size={14} className={locating ? 'animate-spin' : ''} />
+                  <RefreshCw size={17} className={locating ? 'animate-spin' : ''} />
                 </button>
               )}
             </div>
@@ -631,7 +631,7 @@ export default function CreateArtifactModal({
                   className="w-full max-w-sm bg-[#1c1c1c] border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6"
                 >
                   <h4 className="text-[17px] font-bold text-white text-center">
-                    Clear this draft?
+                    Start a new artifact?
                   </h4>
 
                   <div className="grid grid-cols-2 gap-3 pt-1">
@@ -647,7 +647,7 @@ export default function CreateArtifactModal({
                       onClick={handleConfirmClearDraft}
                       className="w-full py-3 rounded-2xl bg-red-600 text-white font-bold text-[14px] active:scale-95 transition-all text-center"
                     >
-                      Clear
+                      New
                     </button>
                   </div>
                 </motion.div>

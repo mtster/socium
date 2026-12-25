@@ -81,10 +81,19 @@ export default function App() {
     floatingAvatar, setFloatingAvatar,
     minimizedAudioCall,
     fetchProfile, fetchUserPosts, fetchMoreUserPosts,
+    hasLoadedFeedPosts,
   } = useStore();
 
   const [session, setSession] = useState<any>(undefined);
+  const [bootTimedOut, setBootTimedOut] = useState(false);
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Safety cap so slow or offline connections never stay stuck on the splash screen
+  useEffect(() => {
+    if (hasLoadedFeedPosts || session === null) return;
+    const timer = window.setTimeout(() => setBootTimedOut(true), 1400);
+    return () => window.clearTimeout(timer);
+  }, [hasLoadedFeedPosts, session]);
 
   // Eruda Tap System
   const [headerTapCount, setHeaderTapCount] = useState(0);
@@ -412,7 +421,8 @@ export default function App() {
     }
   };
 
-  if (session === undefined) {
+  const waitingForInitialFeed = Boolean(session?.user?.id && !hasLoadedFeedPosts && !bootTimedOut);
+  if (session === undefined || waitingForInitialFeed) {
     const syncDelay =
       typeof performance !== 'undefined'
         ? `-${Math.round(performance.now()) % 2100}ms`
