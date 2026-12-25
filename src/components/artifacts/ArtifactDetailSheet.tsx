@@ -13,6 +13,7 @@ import {
   stripEmail,
   isValidHttpUrl,
 } from '@/src/lib/artifacts';
+import { FullscreenImageViewer } from '@/src/components/chat/FullscreenImageViewer';
 
 interface ArtifactDetailSheetProps {
   artifactId: string | null;
@@ -381,37 +382,16 @@ export default function ArtifactDetailSheet({
         )}
       </AnimatePresence>
 
-      {/* Fullscreen Photo Preview (portaled above header and navbar) */}
-      {typeof document !== 'undefined' && createPortal(
-        <AnimatePresence>
-          {fullscreenImage && (
-            <motion.div
-              key="artifact-photo-viewer"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setFullscreenImage(null)}
-              className="fixed inset-0 bg-black z-[140] flex items-center justify-center p-4"
-            >
-              <button
-                type="button"
-                onClick={() => setFullscreenImage(null)}
-                aria-label="Close photo"
-                className="absolute top-[calc(1rem+env(safe-area-inset-top))] right-4 w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-white"
-              >
-                <X size={20} />
-              </button>
-              <img
-                src={fullscreenImage}
-                alt="Artifact fullscreen"
-                referrerPolicy="no-referrer"
-                className="max-w-full max-h-full object-contain rounded-lg"
-              />
-            </motion.div>
-          )}
-        </AnimatePresence>,
-        document.body
-      )}
+      {/* Fullscreen Photo Preview (PhotoSwipe iOS Photos gestures, portaled above header and navbar) */}
+      {typeof document !== 'undefined' &&
+        fullscreenImage &&
+        createPortal(
+          <FullscreenImageViewer
+            src={fullscreenImage}
+            onClose={() => setFullscreenImage(null)}
+          />,
+          document.body
+        )}
     </>
   );
 }

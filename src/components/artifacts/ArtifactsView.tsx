@@ -786,7 +786,7 @@ export default function ArtifactsView({
           },
           {
             enableHighAccuracy: true,
-            maximumAge: 3000,
+            maximumAge: 1000,
             timeout: 15000,
           }
         );
@@ -1691,7 +1691,7 @@ export default function ArtifactsView({
           {artifactDraft && (
             <span
               aria-hidden="true"
-              className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-white ring-2 ring-black shadow-md"
+              className="absolute top-[14.64%] right-[14.64%] -translate-y-1/2 translate-x-1/2 w-3 h-3 rounded-full bg-white ring-2 ring-black shadow-md pointer-events-none"
             />
           )}
         </button>
@@ -1725,6 +1725,7 @@ export default function ArtifactsView({
         }}
         userId={currentUserId}
         userCoords={createSnapshotCoords}
+        liveUserCoords={userCoords}
         onRequestLocation={() => requestUserLocation({ silent: true, maximumAge: 0 })}
         editingArtifact={editingArtifact}
         draft={editingArtifact ? null : artifactDraft}

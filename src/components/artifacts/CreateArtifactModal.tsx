@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Camera, Lock, MapPin, RefreshCw, ChevronRight, Globe, Users, ShieldCheck, Loader2 } from 'lucide-react';
+import { X, Camera, Lock, MapPin, RefreshCw, ChevronRight, Globe, Users, ShieldCheck, Loader2, Trash2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '@/src/lib/supabase';
 import { ArtifactDetail, ArtifactVisibilityMode } from '@/src/types';
@@ -13,6 +14,7 @@ import {
   isValidHttpUrl,
 } from '@/src/lib/artifacts';
 import PostVisibilityModal from '@/src/components/PostVisibilityModal';
+import { FullscreenImageViewer } from '@/src/components/chat/FullscreenImageViewer';
 
 export interface ArtifactDraft {
   content: string;
@@ -30,6 +32,7 @@ interface CreateArtifactModalProps {
   onClose: () => void;
   userId: string;
   userCoords: { lat: number; lng: number } | null;
+  liveUserCoords?: { lat: number; lng: number } | null;
   onRequestLocation: () => Promise<{ lat: number; lng: number } | null>;
   editingArtifact?: ArtifactDetail | null;
   draft?: ArtifactDraft | null;
@@ -64,6 +67,7 @@ export default function CreateArtifactModal({
   onClose,
   userId,
   userCoords,
+  liveUserCoords = null,
   onRequestLocation,
   editingArtifact = null,
   draft = null,
@@ -78,6 +82,8 @@ export default function CreateArtifactModal({
   const [visibilityMode, setVisibilityMode] = useState<ArtifactVisibilityMode>('public');
   const [audience, setAudience] = useState<string[]>([]);
   const [showVisibilityModal, setShowVisibilityModal] = useState(false);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
   const [isGeoLocked, setIsGeoLocked] = useState(false);
   const [unlockRadius, setUnlockRadius] = useState<number>(DEFAULT_UNLOCK_RADIUS_METERS);
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
@@ -86,6 +92,8 @@ export default function CreateArtifactModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const initialCoordsRef = useRef<{ lat: number; lng: number } | null>(userCoords);
   initialCoordsRef.current = userCoords;
+  const liveCoordsRef = useRef<{ lat: number; lng: number } | null>(liveUserCoords || userCoords);
+  liveCoordsRef.current = liveUserCoords || userCoords;
   const draftRef = useRef<ArtifactDraft | null>(draft);
   draftRef.current = draft;
 
@@ -137,6 +145,8 @@ export default function CreateArtifactModal({
   }, [isOpen, isEditing, coords, userCoords]);
 
   const handleCloseWithDraft = () => {
+    setShowClearConfirm(false);
+    setIsPreviewFullscreen(false);
     if (!isEditing && onSaveDraft) {
       const nextDraft: ArtifactDraft = {
         content,
@@ -157,13 +167,54 @@ export default function CreateArtifactModal({
     onClose();
   };
 
+  const handleConfirmClearDraft = () => {
+    if (previewUrl && previewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(previewUrl);
+    }
+    setContent('');
+    setRawImageFile(null);
+    setExistingImageUrl(null);
+    setPreviewUrl(null);
+    setVisibilityMode('public');
+    setAudience([]);
+    setIsGeoLocked(false);
+    setUnlockRadius(DEFAULT_UNLOCK_RADIUS_METERS);
+    setShowClearConfirm(false);
+    setIsPreviewFullscreen(false);
+    onSaveDraft?.(null);
+    onClose();
+  };
+
+  // Overwrite pinned coords INSTANTLY with the live background GPS position (0ms wait),
+  // then give a brief crisp spinner feedback while requesting a silent refresh if needed.
   const handleRefreshCoords = async () => {
     if (isEditing || locating) return;
+    const live = liveCoordsRef.current;
+    if (live) {
+      setCoords({ lat: live.lat, lng: live.lng });
+      setLocating(true);
+      // Silently nudge a quick fresh fix in the background; cap spinner so it never lingers
+      const spinnerTimer = window.setTimeout(() => setLocating(false), 450);
+      try {
+        const next = await Promise.race([
+          onRequestLocation(),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2500)),
+        ]);
+        if (next) {
+          setCoords({ lat: next.lat, lng: next.lng });
+        }
+      } finally {
+        window.clearTimeout(spinnerTimer);
+        setLocating(false);
+      }
+      return;
+    }
+
     setLocating(true);
     try {
       const next = await onRequestLocation();
       if (next) {
-        setCoords(next);
+        setCoords({ lat: next.lat, lng: next.lng });
       } else {
         toast.error('Unable to read your current location.');
       }
@@ -199,6 +250,19 @@ export default function CreateArtifactModal({
   };
 
   const hasMediaOrText = Boolean(content.trim() || rawImageFile || existingImageUrl);
+  const hasDraftToClear =
+    !isEditing &&
+    (Boolean(draft) ||
+      isMeaningfulDraft({
+        content,
+        rawImageFile,
+        previewUrl,
+        visibilityMode,
+        audience,
+        isGeoLocked,
+        unlockRadius,
+        coords,
+      }));
   const canSave = hasMediaOrText && Boolean(coords) && !saving;
 
   const handleSubmit = async () => {
@@ -331,20 +395,33 @@ export default function CreateArtifactModal({
               <h2 className="text-[15px] font-semibold tracking-tight text-white">
                 {isEditing ? 'Edit Artifact' : 'New Artifact'}
               </h2>
-              <button
-                type="button"
-                onClick={handleSubmit}
-                disabled={!canSave}
-                className="min-h-[44px] px-2 flex items-center justify-center text-sm font-semibold text-white disabled:opacity-30 active:scale-95 transition-all"
-              >
-                {saving ? (
-                  <Loader2 size={18} className="animate-spin" />
-                ) : isEditing ? (
-                  'Save'
-                ) : (
-                  'Place'
+              <div className="flex items-center gap-1 -mr-1">
+                {hasDraftToClear && (
+                  <button
+                    type="button"
+                    onClick={() => setShowClearConfirm(true)}
+                    disabled={saving}
+                    aria-label="Clear draft"
+                    className="w-9 h-9 rounded-full flex items-center justify-center text-white/55 hover:text-red-400 hover:bg-white/[0.08] active:scale-95 transition-all disabled:opacity-30"
+                  >
+                    <Trash2 size={16} />
+                  </button>
                 )}
-              </button>
+                <button
+                  type="button"
+                  onClick={handleSubmit}
+                  disabled={!canSave}
+                  className="min-h-[44px] px-2 flex items-center justify-center text-sm font-semibold text-white disabled:opacity-30 active:scale-95 transition-all"
+                >
+                  {saving ? (
+                    <Loader2 size={18} className="animate-spin" />
+                  ) : isEditing ? (
+                    'Save'
+                  ) : (
+                    'Place'
+                  )}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -374,10 +451,10 @@ export default function CreateArtifactModal({
                   type="button"
                   onClick={handleRefreshCoords}
                   disabled={locating}
-                  className="px-3 py-1.5 rounded-full bg-white/[0.08] text-xs font-medium text-white/80 hover:bg-white/[0.14] active:scale-95 transition-all flex items-center gap-1.5 shrink-0"
+                  aria-label="Update coordinates to current location"
+                  className="w-8 h-8 rounded-full bg-white/[0.08] text-white/80 hover:bg-white/[0.14] active:scale-90 transition-all flex items-center justify-center shrink-0"
                 >
-                  <RefreshCw size={12} className={locating ? 'animate-spin' : ''} />
-                  <span>{coords ? 'Refresh' : 'Locate'}</span>
+                  <RefreshCw size={14} className={locating ? 'animate-spin' : ''} />
                 </button>
               )}
             </div>
@@ -405,15 +482,25 @@ export default function CreateArtifactModal({
               />
               {previewUrl && (previewUrl.startsWith('blob:') || isValidHttpUrl(previewUrl)) ? (
                 <div className="relative rounded-2xl overflow-hidden bg-zinc-950 border border-white/10">
-                  <img
-                    src={previewUrl}
-                    alt="Artifact preview"
-                    referrerPolicy="no-referrer"
-                    className="w-full max-h-72 object-cover"
-                  />
                   <button
                     type="button"
-                    onClick={handleRemoveImage}
+                    onClick={() => setIsPreviewFullscreen(true)}
+                    aria-label="View photo fullscreen"
+                    className="block w-full active:opacity-90 transition-opacity"
+                  >
+                    <img
+                      src={previewUrl}
+                      alt="Artifact preview"
+                      referrerPolicy="no-referrer"
+                      className="w-full max-h-72 object-cover"
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRemoveImage();
+                    }}
                     aria-label="Remove photo"
                     className="absolute top-3 right-3 w-8 h-8 rounded-full bg-black/75 border border-white/20 backdrop-blur-md flex items-center justify-center text-white active:scale-95 transition-transform"
                   >
@@ -523,6 +610,62 @@ export default function CreateArtifactModal({
               setAudience(nextAudience);
             }}
           />
+
+          {/* Discard Draft Confirmation Modal */}
+          <AnimatePresence>
+            {showClearConfirm && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.16 }}
+                onClick={() => setShowClearConfirm(false)}
+                className="fixed inset-0 z-[560] flex items-center justify-center p-6 bg-black/80 backdrop-blur-md"
+              >
+                <motion.div
+                  initial={{ scale: 0.92, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.92, opacity: 0 }}
+                  transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-sm bg-[#1c1c1c] border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6"
+                >
+                  <h4 className="text-[17px] font-bold text-white text-center">
+                    Clear this draft?
+                  </h4>
+
+                  <div className="grid grid-cols-2 gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowClearConfirm(false)}
+                      className="w-full py-3 rounded-2xl bg-white text-black font-bold text-[14px] active:scale-95 transition-all text-center"
+                    >
+                      Keep
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmClearDraft}
+                      className="w-full py-3 rounded-2xl bg-red-600 text-white font-bold text-[14px] active:scale-95 transition-all text-center"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Fullscreen preview of uploaded/draft photo */}
+          {typeof document !== 'undefined' &&
+            isPreviewFullscreen &&
+            previewUrl &&
+            createPortal(
+              <FullscreenImageViewer
+                src={previewUrl}
+                onClose={() => setIsPreviewFullscreen(false)}
+              />,
+              document.body
+            )}
         </motion.div>
       )}
     </AnimatePresence>

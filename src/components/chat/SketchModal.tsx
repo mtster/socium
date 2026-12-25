@@ -62,6 +62,7 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
   const [isClosing, setIsClosing] = useState(false);
   const [sending, setSending] = useState(false);
   const [viewTransform, setViewTransform] = useState<ViewTransform>({ scale: 1, x: 0, y: 0 });
+  const [animateView, setAnimateView] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasFrameRef = useRef<HTMLDivElement>(null);
@@ -87,6 +88,13 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
     scale: number;
     x: number;
     y: number;
+    zoomUnlocked: boolean;
+    zoomAnchorDist: number;
+    zoomAnchorScale: number;
+    zoomAnchorMidX: number;
+    zoomAnchorMidY: number;
+    zoomAnchorX: number;
+    zoomAnchorY: number;
   } | null>(null);
   const activeStrokeRef = useRef<SketchStroke | null>(null);
   const activeStrokeStartedAtRef = useRef(0);
@@ -98,7 +106,6 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
   const hasStrokes = strokes.length > 0;
   const canUndo = history.past.length > 0;
   const canRedo = history.future.length > 0;
-  const isZoomed = viewTransform.scale > 1.04;
 
   const triggerSmoothClose = useCallback(() => {
     if (isClosing) return;
@@ -116,7 +123,7 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
     };
   }, []);
 
-  const updateViewTransform = useCallback((next: ViewTransform) => {
+  const updateViewTransform = useCallback((next: ViewTransform, smooth = false) => {
     const clampedScale = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, next.scale));
     const { cssW, cssH } = canvasDimsRef.current;
     const maxPanX = ((clampedScale - 1) * cssW) / 2 + 48;
@@ -130,11 +137,12 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
             y: Math.max(-maxPanY, Math.min(maxPanY, next.y)),
           };
     viewTransformRef.current = resolved;
+    setAnimateView(smooth);
     setViewTransform(resolved);
   }, []);
 
   const resetZoom = useCallback(() => {
-    updateViewTransform({ scale: 1, x: 0, y: 0 });
+    updateViewTransform({ scale: 1, x: 0, y: 0 }, true);
   }, [updateViewTransform]);
 
   const redrawAll = useCallback((strokeList: SketchStroke[], bg: string, liveStroke?: SketchStroke | null) => {
@@ -283,13 +291,23 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
       const pts = Array.from(activePointersRef.current.values()) as Array<{ x: number; y: number }>;
       const p0 = pts[0];
       const p1 = pts[1];
+      const initialDist = Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y));
+      const initialMidX = (p0.x + p1.x) / 2;
+      const initialMidY = (p0.y + p1.y) / 2;
       pinchStartRef.current = {
-        distance: Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y)),
-        midX: (p0.x + p1.x) / 2,
-        midY: (p0.y + p1.y) / 2,
+        distance: initialDist,
+        midX: initialMidX,
+        midY: initialMidY,
         scale: viewTransformRef.current.scale,
         x: viewTransformRef.current.x,
         y: viewTransformRef.current.y,
+        zoomUnlocked: false,
+        zoomAnchorDist: initialDist,
+        zoomAnchorScale: viewTransformRef.current.scale,
+        zoomAnchorMidX: initialMidX,
+        zoomAnchorMidY: initialMidY,
+        zoomAnchorX: viewTransformRef.current.x,
+        zoomAnchorY: viewTransformRef.current.y,
       };
       e.preventDefault();
       try {
@@ -348,16 +366,49 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
       const midY = (p0.y + p1.y) / 2;
 
       const start = pinchStartRef.current;
-      const nextScale = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, start.scale * (dist / start.distance)));
-      const ratioScale = nextScale / start.scale;
+      const distDelta = Math.abs(dist - start.distance);
+      const distRatioDelta = Math.abs(dist / start.distance - 1);
+      const midDeltaX = midX - start.midX;
+      const midDeltaY = midY - start.midY;
 
-      // Anchor zoom smoothly around the midpoint between fingers
-      const startRelX = start.midX - centerX - start.x;
-      const startRelY = start.midY - centerY - start.y;
+      // Require deliberate pinch separation (>= 18px AND >= 10% ratio change) before unlocking zoom,
+      // so two-finger panning while zoomed NEVER accidentally zooms in/out.
+      if (!start.zoomUnlocked) {
+        if (distDelta >= 18 && distRatioDelta >= 0.1) {
+          start.zoomUnlocked = true;
+          start.zoomAnchorDist = dist;
+          start.zoomAnchorScale = viewTransformRef.current.scale;
+          start.zoomAnchorMidX = midX;
+          start.zoomAnchorMidY = midY;
+          start.zoomAnchorX = viewTransformRef.current.x;
+          start.zoomAnchorY = viewTransformRef.current.y;
+        } else {
+          // Pure silky 1:1 two-finger pan with zero zoom jitter
+          updateViewTransform(
+            {
+              scale: start.scale,
+              x: start.x + midDeltaX,
+              y: start.y + midDeltaY,
+            },
+            false
+          );
+          return;
+        }
+      }
+
+      const nextScale = Math.max(
+        MIN_ZOOM,
+        Math.min(MAX_ZOOM, start.zoomAnchorScale * (dist / start.zoomAnchorDist))
+      );
+      const ratioScale = nextScale / start.zoomAnchorScale;
+
+      // Anchor zoom smoothly around the midpoint between fingers from the unlock moment (zero jump!)
+      const startRelX = start.zoomAnchorMidX - centerX - start.zoomAnchorX;
+      const startRelY = start.zoomAnchorMidY - centerY - start.zoomAnchorY;
       const nextX = midX - centerX - startRelX * ratioScale;
       const nextY = midY - centerY - startRelY * ratioScale;
 
-      updateViewTransform({ scale: nextScale, x: nextX, y: nextY });
+      updateViewTransform({ scale: nextScale, x: nextX, y: nextY }, false);
       return;
     }
 
@@ -555,28 +606,12 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
         onPointerCancel={handleStagePointerUp}
         className="flex-1 min-h-0 flex items-center justify-center relative overflow-hidden touch-none"
       >
-        <AnimatePresence>
-          {isZoomed && (
-            <motion.button
-              key="zoom-reset-btn"
-              type="button"
-              initial={{ opacity: 0, y: -6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.16 }}
-              onClick={resetZoom}
-              className="absolute top-2 left-1/2 -translate-x-1/2 z-30 h-7 px-3 rounded-full bg-black/75 border border-white/15 text-[11px] font-bold text-white/90 backdrop-blur-md active:scale-95 transition-transform"
-            >
-              {viewTransform.scale.toFixed(1)}× · Reset
-            </motion.button>
-          )}
-        </AnimatePresence>
-
         <div
           ref={canvasFrameRef}
           style={{
             transform: `translate3d(${viewTransform.x}px, ${viewTransform.y}px, 0) scale(${viewTransform.scale})`,
             transformOrigin: 'center center',
+            transition: animateView ? 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)' : 'none',
             willChange: 'transform',
           }}
           className={cn(
