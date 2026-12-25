@@ -80,7 +80,7 @@ export function buildRenderableMapItems(params: {
     mapZoom,
     currentUserId,
     userCoords,
-    pixelRadius = 50,
+    pixelRadius = 28,
     disablePinClusteringZoom = 17.25,
   } = params;
 

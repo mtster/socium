@@ -392,7 +392,7 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
             e.stopPropagation();
             onSave();
           }}
-          className="p-3 bg-white/10 hover:bg-white/20 active:scale-90 transition-all text-white rounded-full backdrop-blur-md pointer-events-auto"
+          className="p-3 bg-black/55 hover:bg-black/75 border border-white/20 active:scale-90 transition-all text-white rounded-full backdrop-blur-md shadow-[0_4px_16px_rgba(0,0,0,0.35)] pointer-events-auto"
           title="Save or Share"
         >
           <Download size={22} />
@@ -403,7 +403,7 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
             e.stopPropagation();
             onClose();
           }}
-          className="p-3 bg-white/10 hover:bg-white/20 active:scale-90 transition-all text-white rounded-full backdrop-blur-md pointer-events-auto"
+          className="p-3 bg-black/55 hover:bg-black/75 border border-white/20 active:scale-90 transition-all text-white rounded-full backdrop-blur-md shadow-[0_4px_16px_rgba(0,0,0,0.35)] pointer-events-auto"
           title="Close"
         >
           <X size={22} />

@@ -29,7 +29,8 @@ interface FeedSearchProps {
 const PAGE_SIZE = 12;
 const MAX_CACHE_ENTRIES = 30;
 const DEBOUNCE_MS = 260;
-const PANEL_EASE = [0.22, 1, 0.36, 1] as const;
+const PANEL_EASE = [0.32, 0.72, 0, 1] as const;
+const CLOSE_DURATION_MS = 350;
 
 function stripEmail(val: string | null | undefined): string {
   if (!val) return '';
@@ -69,7 +70,7 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
     setIsClosing(true);
     closeTimerRef.current = window.setTimeout(() => {
       onClose();
-    }, 260);
+    }, CLOSE_DURATION_MS);
   }, [isClosing, onClose]);
 
   useEffect(() => {
@@ -388,11 +389,19 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
       key="feed-search-overlay"
       initial={{ opacity: 0 }}
       animate={{ opacity: isClosing ? 0 : 1 }}
-      transition={{ duration: 0.24, ease: PANEL_EASE }}
-      className={`fixed inset-0 z-[95] bg-black flex flex-col overflow-hidden max-w-lg mx-auto ${isClosing ? 'pointer-events-none' : ''}`}
+      transition={{ duration: 0.34, ease: PANEL_EASE }}
+      className={`fixed inset-0 z-[95] flex flex-col overflow-hidden max-w-lg mx-auto ${isClosing ? 'pointer-events-none' : ''}`}
     >
+      {/* Dedicated smooth black backdrop fading over the Feed contents */}
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: isClosing ? 0 : 1 }}
+        transition={{ duration: 0.34, ease: PANEL_EASE }}
+        className="absolute inset-0 bg-black pointer-events-none z-0"
+      />
+
       {/* Header: matches Add Connections pill design + identical smooth expand & collapse */}
-      <div className="shrink-0 h-14 px-3 pt-[env(safe-area-inset-top)] box-content flex items-center gap-2 border-b border-white/10 bg-black relative z-20">
+      <div className="shrink-0 h-14 px-3 pt-[env(safe-area-inset-top)] box-content flex items-center gap-2 border-b border-white/10 bg-black/85 backdrop-blur-md relative z-20">
         <button
           type="button"
           onClick={triggerClose}
@@ -404,13 +413,13 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
 
         <div className="flex-1 flex justify-end min-w-0">
           <motion.div
-            initial={{ width: '40px', opacity: 0.7 }}
+            initial={{ width: '40px', opacity: 0.65 }}
             animate={
               isClosing
-                ? { width: '40px', opacity: 0.4 }
+                ? { width: '40px', opacity: 0.45 }
                 : { width: '100%', opacity: 1 }
             }
-            transition={{ duration: 0.26, ease: PANEL_EASE }}
+            transition={{ duration: 0.34, ease: PANEL_EASE }}
             className="h-10 rounded-full bg-white/5 border border-white/10 flex items-center px-3.5 gap-2.5 overflow-hidden focus-within:ring-1 focus-within:ring-white/20 transition-shadow"
           >
             <Search size={17} className="text-white/40 shrink-0" />

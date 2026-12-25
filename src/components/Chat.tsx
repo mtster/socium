@@ -371,20 +371,18 @@ export default function Chat({ currentUserId, initialActiveChat, onCloseChat, on
                    <p className={cn("truncate text-sm", isUnread ? "font-extrabold text-white" : "font-bold text-white/90")}>{c.name}</p>
                    {c.lastMessage && (
                      <p className={cn("text-xs truncate mt-1", isUnread ? "text-white font-semibold" : "text-white/40")}>
-                       {c.lastMessage.sender_id === currentUserId ? 'You: ' : ''}
-                       {c.lastMessage.media_type === 'shared_post'
-                         ? 'Shared a post'
-                         : c.lastMessage.media_type === 'image'
-                         ? 'Sent a photo'
-                         : c.lastMessage.media_type === 'video'
-                         ? 'Sent a video'
-                         : c.lastMessage.media_type === 'audio'
-                         ? 'Sent a voice message'
-                         : c.lastMessage.media_type === 'sketch'
-                         ? 'Sent a sketch'
-                         : c.lastMessage.media_type === 'location'
-                         ? 'Shared location'
-                         : c.lastMessage.content || 'Shared a message'}
+                       {(() => {
+                         const msg = c.lastMessage;
+                         const isMine = msg.sender_id === currentUserId;
+                         const mt = msg.media_type;
+                         if (mt === 'shared_post') return isMine ? 'You shared a post' : 'Shared a post';
+                         if (mt === 'image') return isMine ? 'You sent a photo' : c.isGroup ? 'Sent a photo' : 'Sent you a photo';
+                         if (mt === 'video') return isMine ? 'You sent a video' : c.isGroup ? 'Sent a video' : 'Sent you a video';
+                         if (mt === 'audio') return isMine ? 'You sent a voice message' : c.isGroup ? 'Sent a voice message' : 'Sent you a voice message';
+                         if (mt === 'sketch') return isMine ? 'You sent a sketch' : c.isGroup ? 'Sent a sketch' : 'Sent you a sketch';
+                         if (mt === 'location') return isMine ? 'You shared location' : c.isGroup ? 'Shared location' : 'Shared a location';
+                         return `${isMine ? 'You: ' : ''}${msg.content || 'Shared a message'}`;
+                       })()}
                      </p>
                    )}
                  </div>

@@ -14,6 +14,17 @@ import {
 } from '@/src/lib/artifacts';
 import PostVisibilityModal from '@/src/components/PostVisibilityModal';
 
+export interface ArtifactDraft {
+  content: string;
+  rawImageFile: File | null;
+  previewUrl: string | null;
+  visibilityMode: ArtifactVisibilityMode;
+  audience: string[];
+  isGeoLocked: boolean;
+  unlockRadius: number;
+  coords: { lat: number; lng: number } | null;
+}
+
 interface CreateArtifactModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -21,6 +32,8 @@ interface CreateArtifactModalProps {
   userCoords: { lat: number; lng: number } | null;
   onRequestLocation: () => Promise<{ lat: number; lng: number } | null>;
   editingArtifact?: ArtifactDetail | null;
+  draft?: ArtifactDraft | null;
+  onSaveDraft?: (draft: ArtifactDraft | null) => void;
   onSaved: (artifact: {
     id: string;
     lat: number;
@@ -34,6 +47,18 @@ interface CreateArtifactModalProps {
   }) => void;
 }
 
+function isMeaningfulDraft(d: ArtifactDraft): boolean {
+  return Boolean(
+    d.content.trim() ||
+      d.rawImageFile ||
+      d.previewUrl ||
+      d.isGeoLocked ||
+      d.visibilityMode !== 'public' ||
+      d.audience.length > 0 ||
+      d.unlockRadius !== DEFAULT_UNLOCK_RADIUS_METERS
+  );
+}
+
 export default function CreateArtifactModal({
   isOpen,
   onClose,
@@ -41,11 +66,13 @@ export default function CreateArtifactModal({
   userCoords,
   onRequestLocation,
   editingArtifact = null,
+  draft = null,
+  onSaveDraft,
   onSaved,
 }: CreateArtifactModalProps) {
   const isEditing = Boolean(editingArtifact);
   const [content, setContent] = useState('');
-  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [rawImageFile, setRawImageFile] = useState<File | null>(null);
   const [existingImageUrl, setExistingImageUrl] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [visibilityMode, setVisibilityMode] = useState<ArtifactVisibilityMode>('public');
@@ -57,16 +84,18 @@ export default function CreateArtifactModal({
   const [locating, setLocating] = useState(false);
   const [saving, setSaving] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const previewObjectUrlRef = useRef<string | null>(null);
   const initialCoordsRef = useRef<{ lat: number; lng: number } | null>(userCoords);
   initialCoordsRef.current = userCoords;
+  const draftRef = useRef<ArtifactDraft | null>(draft);
+  draftRef.current = draft;
 
+  // Populate modal ONLY when opening (never reset mid-session on GPS/parent ticks)
   useEffect(() => {
     if (!isOpen) return;
 
     if (editingArtifact) {
       setContent(editingArtifact.content || '');
-      setImageFile(null);
+      setRawImageFile(null);
       setExistingImageUrl(editingArtifact.image_url || null);
       setPreviewUrl(editingArtifact.image_url || null);
       setVisibilityMode(editingArtifact.visibility_mode || 'all_connections');
@@ -74,9 +103,22 @@ export default function CreateArtifactModal({
       setIsGeoLocked(Boolean(editingArtifact.is_geo_locked));
       setUnlockRadius(editingArtifact.unlock_radius_meters || DEFAULT_UNLOCK_RADIUS_METERS);
       setCoords({ lat: editingArtifact.lat, lng: editingArtifact.lng });
+    } else if (draftRef.current) {
+      const d = draftRef.current;
+      setContent(d.content);
+      setRawImageFile(d.rawImageFile);
+      setExistingImageUrl(null);
+      setPreviewUrl(d.previewUrl);
+      setVisibilityMode(d.visibilityMode);
+      setAudience(d.audience);
+      setIsGeoLocked(d.isGeoLocked);
+      setUnlockRadius(d.unlockRadius);
+      // Keep the draft's pinned spot if present; otherwise use the tap-time snapshot
+      const snap = d.coords || initialCoordsRef.current;
+      setCoords(snap ? { lat: snap.lat, lng: snap.lng } : null);
     } else {
       setContent('');
-      setImageFile(null);
+      setRawImageFile(null);
       setExistingImageUrl(null);
       setPreviewUrl(null);
       setVisibilityMode('public');
@@ -88,14 +130,32 @@ export default function CreateArtifactModal({
     }
   }, [isOpen, editingArtifact]);
 
+  // If the modal opened immediately before the very first GPS lock existed, fill it in once it arrives
   useEffect(() => {
-    return () => {
-      if (previewObjectUrlRef.current) {
-        URL.revokeObjectURL(previewObjectUrlRef.current);
-        previewObjectUrlRef.current = null;
+    if (!isOpen || isEditing || coords || !userCoords) return;
+    setCoords({ lat: userCoords.lat, lng: userCoords.lng });
+  }, [isOpen, isEditing, coords, userCoords]);
+
+  const handleCloseWithDraft = () => {
+    if (!isEditing && onSaveDraft) {
+      const nextDraft: ArtifactDraft = {
+        content,
+        rawImageFile,
+        previewUrl,
+        visibilityMode,
+        audience,
+        isGeoLocked,
+        unlockRadius,
+        coords,
+      };
+      if (isMeaningfulDraft(nextDraft)) {
+        onSaveDraft(nextDraft);
+      } else {
+        onSaveDraft(null);
       }
-    };
-  }, []);
+    }
+    onClose();
+  };
 
   const handleRefreshCoords = async () => {
     if (isEditing || locating) return;
@@ -112,40 +172,34 @@ export default function CreateArtifactModal({
     }
   };
 
-  const handlePickImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Zero encoding on photo selection! Show instant raw preview; encode to WebP ONLY when user taps Place/Save.
+  const handlePickImage = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = '';
 
-    try {
-      // Exact same client-side WebP compression pipeline used in Chat
-      const optimized = await optimizePostOrChatImage(file, `artifact_${Date.now()}.webp`);
-      if (previewObjectUrlRef.current) {
-        URL.revokeObjectURL(previewObjectUrlRef.current);
-      }
-      const nextPreview = URL.createObjectURL(optimized);
-      previewObjectUrlRef.current = nextPreview;
-      setImageFile(optimized);
-      setExistingImageUrl(null);
-      setPreviewUrl(nextPreview);
-    } catch (err) {
-      console.error('Artifact image compression failed:', err);
-      toast.error('Could not process that photo.');
+    // Revoke previous unpersisted object URL if replacing a picked image
+    if (previewUrl && previewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(previewUrl);
     }
+
+    const nextPreview = URL.createObjectURL(file);
+    setRawImageFile(file);
+    setExistingImageUrl(null);
+    setPreviewUrl(nextPreview);
   };
 
   const handleRemoveImage = () => {
-    if (previewObjectUrlRef.current) {
-      URL.revokeObjectURL(previewObjectUrlRef.current);
-      previewObjectUrlRef.current = null;
+    if (previewUrl && previewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(previewUrl);
     }
-    setImageFile(null);
+    setRawImageFile(null);
     setExistingImageUrl(null);
     setPreviewUrl(null);
   };
 
-  const hasMediaOrText = Boolean(content.trim() || imageFile || existingImageUrl);
-  const canSave = hasMediaOrText && Boolean(coords) && !saving && !locating;
+  const hasMediaOrText = Boolean(content.trim() || rawImageFile || existingImageUrl);
+  const canSave = hasMediaOrText && Boolean(coords) && !saving;
 
   const handleSubmit = async () => {
     if (!canSave || !coords) return;
@@ -154,8 +208,10 @@ export default function CreateArtifactModal({
       setSaving(true);
       let finalImageUrl: string | null = existingImageUrl;
 
-      if (imageFile) {
-        finalImageUrl = await uploadArtifactImage(imageFile);
+      if (rawImageFile) {
+        // Encode to WebP exactly ONCE right when the user clicks Place/Save
+        const optimized = await optimizePostOrChatImage(rawImageFile, `artifact_${Date.now()}.webp`);
+        finalImageUrl = await uploadArtifactImage(optimized);
       }
 
       const cleanAudience =
@@ -212,6 +268,13 @@ export default function CreateArtifactModal({
           .single();
 
         if (error) throw error;
+
+        // Clean up draft & preview URL after successful publish
+        if (previewUrl && previewUrl.startsWith('blob:')) {
+          URL.revokeObjectURL(previewUrl);
+        }
+        onSaveDraft?.(null);
+
         onSaved({
           id: data.id,
           lat: data.lat,
@@ -259,7 +322,7 @@ export default function CreateArtifactModal({
             <div className="flex items-center justify-between px-4 h-14">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCloseWithDraft}
                 className="min-w-[44px] min-h-[44px] -ml-2 flex items-center justify-center text-white/65 hover:text-white active:scale-95 transition-transform"
                 aria-label="Close"
               >
@@ -293,7 +356,7 @@ export default function CreateArtifactModal({
                 <MapPin size={16} className="text-white/60 shrink-0" />
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-white/85">
-                    {coords ? 'Pinned to your location' : 'Location required'}
+                    {coords ? 'Pinned to your location' : 'Locating...'}
                   </p>
                   {coords ? (
                     <p className="text-[11px] text-white/40 font-mono tabular-nums truncate mt-0.5">

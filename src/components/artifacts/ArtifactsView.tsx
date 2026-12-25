@@ -16,7 +16,7 @@ import {
   ArtifactVisibilityMode,
 } from '@/src/types';
 import { formatClusterCount, isValidHttpUrl, stripEmail } from '@/src/lib/artifacts';
-import { GeoBounds, getViewportTiles, tileKey } from '@/src/lib/artifactTiles';
+import { GeoBounds, getViewportTiles, haversineMeters, tileKey } from '@/src/lib/artifactTiles';
 import { ArtifactCacheStore } from '@/src/lib/artifactCache';
 import {
   buildRenderableMapItems,
@@ -25,7 +25,7 @@ import {
   RenderableClusterItem,
   RenderableMapItem,
 } from '@/src/lib/artifactClusterer';
-import CreateArtifactModal from './CreateArtifactModal';
+import CreateArtifactModal, { ArtifactDraft } from './CreateArtifactModal';
 import ArtifactDetailSheet from './ArtifactDetailSheet';
 
 interface ArtifactsViewProps {
@@ -349,6 +349,7 @@ export default function ArtifactsView({
   const [detailReloadToken, setDetailReloadToken] = useState(0);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createSnapshotCoords, setCreateSnapshotCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [artifactDraft, setArtifactDraft] = useState<ArtifactDraft | null>(null);
   const [editingArtifact, setEditingArtifact] = useState<ArtifactDetail | null>(null);
   const [mapReady, setMapReady] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
@@ -1340,33 +1341,66 @@ export default function ArtifactsView({
     });
   }, [items, mapReady, currentUserId]);
 
-  const handleOpenCreate = async () => {
+  const handleOpenCreate = () => {
     setEditingArtifact(null);
-    // Always capture a fresh GPS snapshot the instant the user taps "+"
-    // so driving/moving afterward never shifts the created artifact's location.
-    const freshCoords = await requestUserLocation({
-      flyTo: false,
-      silent: true,
-      maximumAge: 0,
-    });
-    const snapshot = freshCoords || userCoordsRef.current;
-    if (!snapshot && permissionState === 'denied') {
-      toast.error('Enable location access to place an artifact.');
+    // Open instantly with the live GPS coordinate snapshot from the exact moment "+" was tapped
+    const liveSnap = userCoordsRef.current;
+    if (liveSnap) {
+      setCreateSnapshotCoords({ lat: liveSnap.lat, lng: liveSnap.lng });
+    } else {
+      setCreateSnapshotCoords(null);
+      // Only fetch GPS in the background if we haven't acquired any location yet
+      requestUserLocation({ flyTo: false, silent: true, maximumAge: 0 }).then((coords) => {
+        if (coords) {
+          setCreateSnapshotCoords({ lat: coords.lat, lng: coords.lng });
+        } else if (permissionState === 'denied') {
+          toast.error('Enable location access to place an artifact.');
+        }
+      });
     }
-    setCreateSnapshotCoords(snapshot ? { lat: snapshot.lat, lng: snapshot.lng } : null);
     setShowCreateModal(true);
   };
 
-  // Recenter smoothly on user and reset map rotation/pitch back to North-up
-  const handleRecenter = async () => {
+  // Recenter IMMEDIATELY using live coordinates, then refine in background only if moved noticeably
+  const handleRecenter = () => {
     const map = mapRef.current;
+    const live = userCoordsRef.current;
+    const targetZoom = Math.max(DEFAULT_USER_ZOOM, map?.getZoom() || DEFAULT_USER_ZOOM);
+
+    if (map && live) {
+      map.flyTo({
+        center: [live.lng, live.lat],
+        zoom: targetZoom,
+        bearing: 0,
+        pitch: 0,
+        duration: 420,
+        essential: true,
+      });
+      requestUserLocation({ flyTo: false, silent: true, maximumAge: 0 }).then((fresh) => {
+        if (!fresh || !mapRef.current) return;
+        const movedMeters = haversineMeters(live.lat, live.lng, fresh.lat, fresh.lng);
+        if (movedMeters > 15) {
+          mapRef.current.flyTo({
+            center: [fresh.lng, fresh.lat],
+            zoom: Math.max(DEFAULT_USER_ZOOM, mapRef.current.getZoom()),
+            bearing: 0,
+            pitch: 0,
+            duration: 380,
+            essential: true,
+          });
+        }
+      });
+      return;
+    }
+
     if (map && (Math.abs(map.getBearing()) > 0.5 || Math.abs(map.getPitch()) > 0.5)) {
       map.easeTo({ bearing: 0, pitch: 0, duration: 280 });
     }
-    await requestUserLocation({
+    void requestUserLocation({
       flyTo: true,
-      zoom: Math.max(DEFAULT_USER_ZOOM, map?.getZoom() || DEFAULT_USER_ZOOM),
+      zoom: targetZoom,
       resetNorth: true,
+      maximumAge: 0,
     });
   };
 
@@ -1650,10 +1684,16 @@ export default function ArtifactsView({
         <button
           type="button"
           onClick={handleOpenCreate}
-          aria-label="Add artifact"
-          className="w-13 h-13 rounded-full bg-white text-black flex items-center justify-center p-0 leading-none shadow-[0_10px_28px_rgba(0,0,0,0.75)] active:scale-95 transition-transform"
+          aria-label={artifactDraft ? 'Resume artifact draft' : 'Add artifact'}
+          className="relative w-13 h-13 rounded-full bg-white text-black flex items-center justify-center p-0 leading-none shadow-[0_10px_28px_rgba(0,0,0,0.75)] active:scale-95 transition-transform"
         >
           <Plus size={24} strokeWidth={2.4} className="block shrink-0" />
+          {artifactDraft && (
+            <span
+              aria-hidden="true"
+              className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-white ring-2 ring-black shadow-md"
+            />
+          )}
         </button>
       </div>
 
@@ -1662,7 +1702,7 @@ export default function ArtifactsView({
         artifactId={selectedArtifactId}
         currentUserId={currentUserId}
         userCoords={userCoords}
-        onRequestLocation={() => requestUserLocation({ silent: true })}
+        onRequestLocation={() => requestUserLocation({ silent: true, maximumAge: 0 })}
         onClose={() => setSelectedArtifactId(null)}
         onUserClick={onUserClick}
         onEdit={(detail) => {
@@ -1687,6 +1727,8 @@ export default function ArtifactsView({
         userCoords={createSnapshotCoords}
         onRequestLocation={() => requestUserLocation({ silent: true, maximumAge: 0 })}
         editingArtifact={editingArtifact}
+        draft={editingArtifact ? null : artifactDraft}
+        onSaveDraft={setArtifactDraft}
         onSaved={handleSavedArtifact}
       />
     </div>
