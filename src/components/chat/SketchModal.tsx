@@ -563,7 +563,7 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
             onClick={handleUndo}
             disabled={!canUndo || sending}
             aria-label="Undo"
-            className="w-9 h-9 rounded-full bg-white/10 text-white hover:bg-white/15 active:scale-90 transition-all flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none"
+            className="w-9 h-9 rounded-full bg-white/10 text-white hover:bg-white/15 active:scale-90 transition-[opacity,background-color,transform] duration-250 ease-out flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none"
           >
             <Undo2 size={17} />
           </button>
@@ -572,7 +572,7 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
             onClick={handleRedo}
             disabled={!canRedo || sending}
             aria-label="Redo"
-            className="w-9 h-9 rounded-full bg-white/10 text-white hover:bg-white/15 active:scale-90 transition-all flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none"
+            className="w-9 h-9 rounded-full bg-white/10 text-white hover:bg-white/15 active:scale-90 transition-[opacity,background-color,transform] duration-250 ease-out flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none"
           >
             <Redo2 size={17} />
           </button>
@@ -581,7 +581,7 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
             onClick={handleClear}
             disabled={!hasStrokes || sending}
             aria-label="Clear sketch"
-            className="w-9 h-9 rounded-full bg-white/10 text-white hover:bg-white/15 active:scale-90 transition-all flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none"
+            className="w-9 h-9 rounded-full bg-white/10 text-white hover:bg-white/15 active:scale-90 transition-[opacity,background-color,transform] duration-250 ease-out flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none"
           >
             <Trash2 size={16} />
           </button>
@@ -589,7 +589,7 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
             type="button"
             onClick={handleSend}
             disabled={!hasStrokes || sending}
-            className="h-9 pl-4 pr-3.5 rounded-full bg-white text-black font-bold text-xs tracking-wide uppercase flex items-center gap-1.5 active:scale-95 transition-all disabled:opacity-30 disabled:pointer-events-none ml-1 shadow-[0_4px_20px_rgba(255,255,255,0.2)]"
+            className="h-9 pl-4 pr-3.5 rounded-full bg-white text-black font-bold text-xs tracking-wide uppercase flex items-center gap-1.5 active:scale-95 transition-[opacity,transform,box-shadow] duration-250 ease-out disabled:opacity-30 disabled:shadow-none disabled:pointer-events-none ml-1 shadow-[0_4px_20px_rgba(255,255,255,0.2)]"
           >
             <span>{sending ? 'Sending' : 'Send'}</span>
             <SendHorizonal size={15} />
@@ -820,43 +820,44 @@ export function SketchModal({ onClose, onSendVector, onSendFallbackImage }: Sket
         </div>
       </div>
 
-      {/* Socium Confirmation Modal on Cancel */}
+      {/* Socium Confirmation Modal on Cancel (matches Delete Post modal language) */}
       <AnimatePresence>
         {showCancelConfirm && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
             onClick={() => setShowCancelConfirm(false)}
             className="fixed inset-0 z-[560] flex items-center justify-center p-6 bg-black/80 backdrop-blur-md"
           >
             <motion.div
-              initial={{ scale: 0.92, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.92, opacity: 0 }}
-              transition={{ duration: 0.18, ease: MODAL_EASE }}
+              initial={{ scale: 0.95, opacity: 0, y: 10 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.95, opacity: 0, y: 10 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-[#1c1c1c] border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6"
+              className="w-full max-w-xs bg-[#1A1A1A] border border-white/10 rounded-[28px] overflow-hidden shadow-2xl p-8 text-center"
             >
-              <h4 className="text-[17px] font-bold text-white text-center">
+              <h3 className="text-white text-base font-bold mb-2 tracking-tight">
                 Discard this sketch?
-              </h4>
+              </h3>
+              <p className="text-white/40 text-[13px] mb-8 leading-relaxed font-medium">
+                This action can&apos;t be undone.
+              </p>
 
-              <div className="grid grid-cols-2 gap-3 pt-1">
+              <div className="flex gap-3">
                 <button
                   type="button"
                   onClick={() => setShowCancelConfirm(false)}
-                  className="w-full py-3 rounded-2xl bg-white text-black font-bold text-[14px] active:scale-95 transition-all text-center"
+                  className="flex-1 bg-white/5 text-white/70 font-bold py-3.5 rounded-2xl active:scale-[0.98] transition-all hover:bg-white/10 text-sm"
                 >
-                  Keep
+                  Cancel
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     triggerSmoothClose();
                   }}
-                  className="w-full py-3 rounded-2xl bg-red-600 text-white font-bold text-[14px] active:scale-95 transition-all text-center"
+                  className="flex-1 bg-red-500 text-white font-bold py-3.5 rounded-2xl active:scale-[0.98] transition-all hover:brightness-110 text-sm shadow-[0_4px_12px_rgba(239,68,68,0.25)]"
                 >
                   Discard
                 </button>

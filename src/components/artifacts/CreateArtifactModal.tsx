@@ -397,16 +397,23 @@ export default function CreateArtifactModal({
                 {isEditing ? 'Edit Artifact' : 'New Artifact'}
               </h2>
               <div className="flex items-center gap-1 -mr-1 z-10">
-                {hasDraftToClear && (
-                  <button
-                    type="button"
-                    onClick={() => setShowClearConfirm(true)}
-                    disabled={saving}
-                    className="min-h-[44px] px-2 flex items-center justify-center text-sm font-medium text-white/55 hover:text-white active:scale-95 transition-all disabled:opacity-30"
-                  >
-                    New
-                  </button>
-                )}
+                <AnimatePresence initial={false}>
+                  {hasDraftToClear && (
+                    <motion.button
+                      key="new-draft-btn"
+                      type="button"
+                      initial={{ opacity: 0, scale: 0.88, x: 6 }}
+                      animate={{ opacity: 1, scale: 1, x: 0 }}
+                      exit={{ opacity: 0, scale: 0.88, x: 6 }}
+                      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                      onClick={() => setShowClearConfirm(true)}
+                      disabled={saving}
+                      className="min-h-[44px] px-2 flex items-center justify-center text-sm font-medium text-white/55 hover:text-white active:scale-95 transition-colors disabled:opacity-30"
+                    >
+                      New
+                    </motion.button>
+                  )}
+                </AnimatePresence>
                 <button
                   type="button"
                   onClick={handleSubmit}
@@ -611,41 +618,41 @@ export default function CreateArtifactModal({
             }}
           />
 
-          {/* Discard Draft Confirmation Modal */}
+          {/* Discard Draft Confirmation Modal (matches Delete Post modal language) */}
           <AnimatePresence>
             {showClearConfirm && (
               <motion.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.16 }}
+                className="fixed inset-0 z-[560] bg-black/80 backdrop-blur-md flex items-center justify-center p-6"
                 onClick={() => setShowClearConfirm(false)}
-                className="fixed inset-0 z-[560] flex items-center justify-center p-6 bg-black/80 backdrop-blur-md"
               >
                 <motion.div
-                  initial={{ scale: 0.92, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  exit={{ scale: 0.92, opacity: 0 }}
-                  transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                  initial={{ scale: 0.95, opacity: 0, y: 10 }}
+                  animate={{ scale: 1, opacity: 1, y: 0 }}
+                  exit={{ scale: 0.95, opacity: 0, y: 10 }}
                   onClick={(e) => e.stopPropagation()}
-                  className="w-full max-w-sm bg-[#1c1c1c] border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6"
+                  className="w-full max-w-xs bg-[#1A1A1A] border border-white/10 rounded-[28px] overflow-hidden shadow-2xl p-8 text-center"
                 >
-                  <h4 className="text-[17px] font-bold text-white text-center">
+                  <h3 className="text-white text-base font-bold mb-2 tracking-tight">
                     Start a new artifact?
-                  </h4>
-
-                  <div className="grid grid-cols-2 gap-3 pt-1">
+                  </h3>
+                  <p className="text-white/40 text-[13px] mb-8 leading-relaxed font-medium">
+                    Your current draft will be discarded.
+                  </p>
+                  <div className="flex gap-3">
                     <button
                       type="button"
                       onClick={() => setShowClearConfirm(false)}
-                      className="w-full py-3 rounded-2xl bg-white text-black font-bold text-[14px] active:scale-95 transition-all text-center"
+                      className="flex-1 bg-white/5 text-white/70 font-bold py-3.5 rounded-2xl active:scale-[0.98] transition-all hover:bg-white/10 text-sm"
                     >
-                      Keep
+                      Cancel
                     </button>
                     <button
                       type="button"
                       onClick={handleConfirmClearDraft}
-                      className="w-full py-3 rounded-2xl bg-red-600 text-white font-bold text-[14px] active:scale-95 transition-all text-center"
+                      className="flex-1 bg-red-500 text-white font-bold py-3.5 rounded-2xl active:scale-[0.98] transition-all hover:brightness-110 text-sm shadow-[0_4px_12px_rgba(239,68,68,0.25)]"
                     >
                       New
                     </button>

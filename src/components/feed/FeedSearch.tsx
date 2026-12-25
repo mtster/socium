@@ -55,6 +55,7 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
   const [migrationMissing, setMigrationMissing] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [isClosing, setIsClosing] = useState(false);
+  const [isEntered, setIsEntered] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
@@ -68,13 +69,23 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
     if (isClosing) return;
     inputRef.current?.blur();
     setIsClosing(true);
+    setIsEntered(false);
     closeTimerRef.current = window.setTimeout(() => {
       onClose();
     }, CLOSE_DURATION_MS);
   }, [isClosing, onClose]);
 
   useEffect(() => {
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        setIsEntered(true);
+      });
+    });
     return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
       if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
     };
   }, []);
@@ -384,47 +395,59 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
   const showResults = query.trim().length >= 2;
   const hasAnyResults = users.length > 0 || posts.length > 0;
 
+  const openVisible = isEntered && !isClosing;
+
   return (
     <div
       className={`fixed inset-0 z-[95] flex flex-col overflow-hidden max-w-lg mx-auto ${isClosing ? 'pointer-events-none' : ''}`}
     >
       {/* Dedicated smooth black backdrop fading independently over the Feed contents */}
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: isClosing ? 0 : 1 }}
-        transition={{ duration: 0.34, ease: PANEL_EASE }}
+      <div
         className="absolute inset-0 bg-black pointer-events-none z-0"
+        style={{
+          opacity: openVisible ? 1 : 0,
+          transition: 'opacity 320ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
       />
 
-      {/* Header: matches Feed header height (h-12) and uses distortion-free GPU clip-path expand/collapse */}
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: isClosing ? 0 : 1 }}
-        transition={{ duration: 0.28, ease: PANEL_EASE }}
-        className="shrink-0 h-12 px-3 pt-[env(safe-area-inset-top)] box-content flex items-center gap-2 border-b border-white/10 bg-black/85 backdrop-blur-md relative z-20"
+      {/* Header: matches Feed header height (h-12) with pure-GPU compositor expand & collapse */}
+      <div
+        className="shrink-0 h-12 px-3 pt-[env(safe-area-inset-top)] box-content flex items-center gap-2 border-b bg-black relative z-20"
+        style={{
+          borderColor: openVisible ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0)',
+          opacity: openVisible ? 1 : 0,
+          transition: 'opacity 280ms cubic-bezier(0.22, 1, 0.36, 1), border-color 320ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
       >
-        <motion.button
+        <button
           type="button"
           onClick={triggerClose}
           aria-label="Back to feed"
-          initial={{ opacity: 0, x: -10 }}
-          animate={isClosing ? { opacity: 0, x: -10 } : { opacity: 1, x: 0 }}
-          transition={{ duration: 0.28, ease: PANEL_EASE }}
-          className="w-9 h-9 rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/10 active:scale-90 transition-colors shrink-0"
+          className="w-9 h-9 rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/10 active:scale-90 shrink-0"
+          style={{
+            transform: openVisible ? 'translate3d(0, 0, 0)' : 'translate3d(-12px, 0, 0)',
+            opacity: openVisible ? 1 : 0,
+            transition: 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease, background-color 150ms ease',
+          }}
         >
           <ArrowLeft size={21} />
-        </motion.button>
+        </button>
 
         <div className="flex-1 min-w-0">
-          <motion.div
-            initial={{ clipPath: 'inset(0 0 0 calc(100% - 36px) round 9999px)', opacity: 0.7 }}
-            animate={
-              isClosing
-                ? { clipPath: 'inset(0 0 0 calc(100% - 36px) round 9999px)', opacity: 0.35 }
-                : { clipPath: 'inset(0 0 0 0% round 9999px)', opacity: 1 }
-            }
-            transition={{ duration: 0.34, ease: PANEL_EASE }}
+          <div
             className="w-full h-9 rounded-full bg-white/5 border border-white/10 flex items-center px-3.5 gap-2.5 overflow-hidden focus-within:ring-1 focus-within:ring-white/20"
+            style={{
+              clipPath: openVisible
+                ? 'inset(0% 0% 0% 0% round 9999px)'
+                : 'inset(0% 0% 0% 88% round 9999px)',
+              WebkitClipPath: openVisible
+                ? 'inset(0% 0% 0% 0% round 9999px)'
+                : 'inset(0% 0% 0% 88% round 9999px)',
+              transform: openVisible ? 'translate3d(0, 0, 0)' : 'translate3d(8px, 0, 0)',
+              opacity: openVisible ? 1 : 0.45,
+              transition:
+                'clip-path 340ms cubic-bezier(0.22, 1, 0.36, 1), -webkit-clip-path 340ms cubic-bezier(0.22, 1, 0.36, 1), transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
           >
             <Search size={16} className="text-white/40 shrink-0" />
             <input
@@ -457,16 +480,18 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
                 <X size={12} />
               </button>
             )}
-          </motion.div>
+          </div>
         </div>
-      </motion.div>
+      </div>
 
       {/* Results area with overlaid breathing light (zero layout shift) */}
-      <motion.div
-        initial={{ opacity: 0, y: 6 }}
-        animate={isClosing ? { opacity: 0, y: 6 } : { opacity: 1, y: 0 }}
-        transition={{ duration: 0.26, ease: PANEL_EASE }}
+      <div
         className="flex-1 min-h-0 relative z-10"
+        style={{
+          opacity: openVisible ? 1 : 0,
+          transform: openVisible ? 'translate3d(0, 0, 0)' : 'translate3d(0, 8px, 0)',
+          transition: 'opacity 260ms cubic-bezier(0.22, 1, 0.36, 1), transform 300ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
       >
         <AnimatePresence>
           {isSearching && (
@@ -589,7 +614,7 @@ export default function FeedSearch({ currentUserId, onClose, onUserClick }: Feed
             </motion.div>
           ) : null}
         </div>
-      </motion.div>
+      </div>
     </div>
   );
 }

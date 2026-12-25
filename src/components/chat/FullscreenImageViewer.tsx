@@ -14,10 +14,11 @@ const CLOSE_ICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
 
 /**
- * Fullscreen viewer powered by PhotoSwipe v5 for native iOS Photos-grade physics:
- * smooth spring double-tap zoom anchored at tap point, inertial panning, rubber-banding,
- * pinch-zoom, pinch-to-close, vertical swipe-to-dismiss with live backdrop fade,
- * and wheel zoom on desktop.
+ * Fullscreen viewer powered by PhotoSwipe v5 tuned to match iOS Photos:
+ * - Double-tap zooms cleanly to ~2× fitted screen size (never 15-20× raw natural pixels)
+ * - Smooth spring double-tap out without edge flicker (exact natural aspect ratio sync)
+ * - pinchToClose disabled so zooming out never dismisses the viewer
+ * - Inertial panning, rubber-banding, and vertical swipe-to-dismiss
  */
 export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageViewerProps) {
   const onCloseRef = useRef(onClose);
@@ -36,6 +37,20 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
       onCloseRef.current();
     };
 
+    const syncExactDimensions = (w: number, h: number) => {
+      if (!pswpInstance || w <= 0 || h <= 0) return;
+      const slide = pswpInstance.currSlide;
+      if (!slide) return;
+      if (slide.data.width === w && slide.data.height === h) return;
+      slide.data.width = w;
+      slide.data.height = h;
+      slide.width = w;
+      slide.height = h;
+      slide.updateContentSize();
+      slide.calculateSize();
+      slide.applyCurrentZoomPan();
+    };
+
     const launch = (width: number, height: number) => {
       if (cancelled) return;
 
@@ -52,15 +67,22 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
         showHideAnimationType: 'fade',
         showAnimationDuration: 220,
         hideAnimationDuration: 200,
+        zoomAnimationDuration: 300,
+        easing: 'cubic-bezier(0.25, 0.8, 0.25, 1)',
         initialZoomLevel: 'fit',
-        secondaryZoomLevel: 2.5,
-        maxZoomLevel: 5,
+        // Relative to fitted screen size (NOT raw natural pixels!) so iPhone 4000px photos zoom ~2× like iOS Photos
+        secondaryZoomLevel: (zl) => {
+          const twoXFit = zl.fit * 2;
+          return Math.min(twoXFit, Math.max(zl.fill * 1.15, zl.fit * 1.65));
+        },
+        maxZoomLevel: (zl) => Math.max(zl.fit * 4, zl.fill * 2.2),
         doubleTapAction: 'zoom',
         imageClickAction: 'toggle-controls',
         tapAction: 'toggle-controls',
         bgClickAction: 'toggle-controls',
         closeOnVerticalDrag: true,
-        pinchToClose: true,
+        // Never close when pinching/zooming out!
+        pinchToClose: false,
         wheelToZoom: true,
         loop: false,
         arrowPrev: false,
@@ -87,14 +109,14 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
             ariaLabel: 'Save or Share',
             html: SAVE_ICON_SVG,
             onInit: (el) => {
-              el.className =
-                'pswp__button socium-pswp-btn p-0 w-12 h-12 rounded-full bg-black/55 hover:bg-black/75 border border-white/20 text-white backdrop-blur-md shadow-[0_4px_16px_rgba(0,0,0,0.35)] flex items-center justify-center active:scale-90 transition-transform';
+              el.className = 'pswp__button socium-pswp-btn active:scale-90 transition-transform';
               el.style.position = 'fixed';
               el.style.top = 'calc(1rem + env(safe-area-inset-top))';
               el.style.left = '1rem';
               el.style.margin = '0';
               el.style.width = '48px';
               el.style.height = '48px';
+              el.style.padding = '0';
               el.style.borderRadius = '9999px';
               el.style.display = 'flex';
               el.style.alignItems = 'center';
@@ -126,14 +148,14 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
           ariaLabel: 'Close',
           html: CLOSE_ICON_SVG,
           onInit: (el) => {
-            el.className =
-              'pswp__button socium-pswp-btn p-0 w-12 h-12 rounded-full bg-black/55 hover:bg-black/75 border border-white/20 text-white backdrop-blur-md shadow-[0_4px_16px_rgba(0,0,0,0.35)] flex items-center justify-center active:scale-90 transition-transform';
+            el.className = 'pswp__button socium-pswp-btn active:scale-90 transition-transform';
             el.style.position = 'fixed';
             el.style.top = 'calc(1rem + env(safe-area-inset-top))';
             el.style.right = '1rem';
             el.style.margin = '0';
             el.style.width = '48px';
             el.style.height = '48px';
+            el.style.padding = '0';
             el.style.borderRadius = '9999px';
             el.style.display = 'flex';
             el.style.alignItems = 'center';
@@ -158,6 +180,8 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
       pswp.on('afterInit', () => {
         if (pswp.element) {
           pswp.element.style.zIndex = '650';
+          const bg = pswp.element.querySelector('.pswp__bg') as HTMLElement | null;
+          if (bg) bg.style.background = '#000000';
         }
       });
 
@@ -168,36 +192,43 @@ export function FullscreenImageViewer({ src, onClose, onSave }: FullscreenImageV
       pswp.init();
     };
 
-    // Measure natural dimensions first so PhotoSwipe calculates exact zoom bounds & aspect ratio
+    // Always read exact natural dimensions so zoom-out edges never mismatch or flicker
     const probe = new Image();
-    let settled = false;
+    let launched = false;
 
-    const settle = (w: number, h: number) => {
-      if (settled || cancelled) return;
-      settled = true;
-      launch(w, h);
+    const ensureLaunched = (w: number, h: number) => {
+      if (cancelled) return;
+      if (!launched) {
+        launched = true;
+        launch(w, h);
+      } else {
+        syncExactDimensions(w, h);
+      }
     };
 
     probe.onload = () => {
-      settle(probe.naturalWidth || 1200, probe.naturalHeight || 1200);
+      if (probe.naturalWidth > 0 && probe.naturalHeight > 0) {
+        ensureLaunched(probe.naturalWidth, probe.naturalHeight);
+      }
     };
     probe.onerror = () => {
-      settle(1200, 1200);
+      ensureLaunched(1200, 1200);
     };
     probe.src = src;
 
-    if (probe.complete && probe.naturalWidth > 0) {
-      settle(probe.naturalWidth, probe.naturalHeight);
+    if (probe.complete && probe.naturalWidth > 0 && probe.naturalHeight > 0) {
+      ensureLaunched(probe.naturalWidth, probe.naturalHeight);
     }
 
-    // Fallback so slow remote images never block viewer launch
     const fallbackTimer = window.setTimeout(() => {
-      settle(1200, 1200);
-    }, 180);
+      if (!launched) {
+        ensureLaunched(probe.naturalWidth || 1200, probe.naturalHeight || 1200);
+      }
+    }, 350);
 
     return () => {
       cancelled = true;
-      closedNotified = true; // Avoid calling onClose redundantly during React unmount
+      closedNotified = true;
       window.clearTimeout(fallbackTimer);
       probe.onload = null;
       probe.onerror = null;
